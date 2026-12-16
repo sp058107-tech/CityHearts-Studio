@@ -1,6 +1,9 @@
 name: Publish Studio
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['studio/version.json']
 permissions:
   contents: write
 concurrency:
@@ -11,6 +14,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Bootstrap source for first automated release
+        run: |
+          if [ ! -f studio/studio.py ]; then
+            curl --fail --location --retry 3 -o /tmp/studio.zip https://github.com/sp058107-tech/CityHearts-Studio/releases/download/v0.9/CityHearts_MICA_v0.9.zip
+            echo '76822f67f252822ca8f76f39c2320714b1aa1d1142df4e885d08e974b9d6129d  /tmp/studio.zip' | sha256sum -c -
+            python - <<'PY'
+          import pathlib, zipfile
+          p=pathlib.Path('studio')
+          with zipfile.ZipFile('/tmp/studio.zip') as z:
+              for n in ['studio.py','texture.py','updater.py','Start.bat','Start.ps1','README.txt']:
+                  (p/n).write_bytes(z.read(n))
+          u=p/'updater.py'
+          s=u.read_text()
+          assert "VERSION='0.9'" in s
+          u.write_text(s.replace("VERSION='0.9'", "VERSION='0.9.1'",1))
+          PY
+          fi
       - name: Build and validate
         run: |
           python - <<'PY'
@@ -38,6 +58,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add update.json
+          git add update.json studio
           git commit -m "Publish update v$VERSION"
           git push origin HEAD:main
