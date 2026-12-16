@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.8'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.9'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -313,13 +313,44 @@ if style:
  mod=ob.modifiers.new('Hair thickness','SOLIDIFY'); mod.thickness=w*.012
 builtin_points={}
 if '--full-body' in sys.argv:
+ import math
+ from statistics import median
+ w=max(w,h*.25)
+ # Estimate the lower-head attachment from actual vertices; avoid isolated outliers.
+ def quantile(values,q):
+  a=sorted(values); return a[int((len(a)-1)*q)]
+ lower=[v for v in surface_verts if lo.z+h*.025<=v.z<=lo.z+h*.16]
+ nx=ny=0.; nrx=.25; nry=.24
+ if len(lower)>=12:
+  xx=[(v.x-mid.x)/w for v in lower]; yy=[(v.y-mid.y)/w for v in lower]
+  nx=max(-.14,min(.14,median(xx))); ny=max(-.28,min(.28,median(yy)))
+  nrx=max(.19,min(.32,(quantile(xx,.90)-quantile(xx,.10))*.55))
+  nry=max(.18,min(.32,(quantile(yy,.90)-quantile(yy,.10))*.55))
+ # Prefer explicit visible-skin estimate; otherwise sample UVs in the lower face, never an arbitrary image corner.
  skin_color=rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33)
- for o in objs:
-  for m in o.data.materials:
-   if m and m.use_nodes:
-    for n in m.node_tree.nodes:
-     if n.type=='TEX_IMAGE' and n.image and n.image.size[0]>8:
-      skin_color=tuple(n.image.pixels[(int(n.image.size[0])*2+2)*4:(int(n.image.size[0])*2+2)*4+3])
+ if not params.get('skin_color'):
+  samples=[]
+  for o in objs:
+   uv=o.data.uv_layers.active
+   if not uv: continue
+   for m in o.data.materials:
+    if not m or not m.use_nodes: continue
+    images=[n.image for n in m.node_tree.nodes if n.type=='TEX_IMAGE' and n.image and min(n.image.size)>8]
+    if not images: continue
+    image=images[0]; iw,ih=image.size
+    candidates=[]
+    for poly in o.data.polygons:
+     if poly.material_index>=len(o.data.materials) or o.data.materials[poly.material_index]!=m: continue
+     for li in poly.loop_indices:
+      q=o.matrix_world @ o.data.vertices[o.data.loops[li].vertex_index].co
+      if lo.z+h*.12<=q.z<=lo.z+h*.48 and q.y<mid.y and abs(q.x-mid.x)<w*.36:
+       candidates.append(uv.data[li].uv.copy())
+    for coord in candidates[::max(1,len(candidates)//96)][:96]:
+     ix=min(iw-1,max(0,int((coord.x%1)*iw))); iy=min(ih-1,max(0,int((coord.y%1)*ih)))
+     try: c=tuple(image.pixels[(iy*iw+ix)*4:(iy*iw+ix)*4+3])
+     except (RuntimeError,IndexError): continue
+     if len(c)==3 and c[0]>=c[1]*.90 and c[0]>=c[2]*1.02 and .16<sum(c)/3<.93: samples.append(c)
+  if len(samples)>=8: skin_color=tuple(median(c[i] for c in samples) for i in range(3))
  skin=mat('Body skin estimate',skin_color)
  top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38))
  bottom=mat('Bottom fabric',rgb(params['bottom_color'][1:]) if params.get('bottom_color') else (.15,.17,.2))
@@ -332,11 +363,19 @@ if '--full-body' in sys.argv:
   for poly in o.data.polygons: poly.use_smooth=True
   if name in ('Palm','Finger','Thumb'): o['ch_part']='hand.'+('L' if x>=0 else 'R')
   return o
+ # Lower-body proportion slider changes geometry and the rest joints together.
+ try: leg_ratio=float(params.get('leg_ratio',.47))
+ except (ValueError,TypeError): leg_ratio=.47
+ if not math.isfinite(leg_ratio): leg_ratio=.47
+ leg_ratio=max(.40,min(.55,leg_ratio))
+ leg_scale=(leg_ratio/(1-leg_ratio))*(3.34/2.96)
+ def lower_z(z): return -2.34+(z+2.34)*leg_scale
  # Continuous clothed body prototype, with overlapping anatomical sections.
  def rings_mesh(name,sections,material):
   import math
   vs=[]; fs=[]; n=64
   for z,x,y,rx,ry in sections:
+   if name in ('Pelvis','Leg','Shoe') and z<-2.34: z=lower_z(z)
    for i in range(n):
     a=2*math.pi*i/n; vs.append((mid.x+(x+rx*math.cos(a))*w,mid.y+(y+ry*math.sin(a))*w,lo.z+z*h))
   for j in range(len(sections)-1):
@@ -355,28 +394,31 @@ if '--full-body' in sys.argv:
  arm=float(params.get('arm_ratio',1))
  # Built-in skeleton is anchored to the actual section geometry, before height normalization.
  def pt(x,y,z): return Vector((mid.x+x*w,mid.y+y*w,lo.z+z*h))
- def bp(name,a,b,parent=None): builtin_points[name]=(pt(*a),pt(*b),parent)
+ def bp(name,a,b,parent=None):
+  if name.startswith(('thigh.','shin.','foot.')):
+   a=(*a[:2],lower_z(a[2]) if a[2]<-2.34 else a[2]); b=(*b[:2],lower_z(b[2]) if b[2]<-2.34 else b[2])
+  builtin_points[name]=(pt(*a),pt(*b),parent)
  bp('pelvis',(0,0,-2.34),(0,0,-1.90))
  bp('spine',(0,0,-1.90),(0,0,-1.20),'pelvis')
- bp('chest',(0,0,-1.20),(0,0,-.47),'spine')
- bp('neck',(0,0,-.47),(0,0,.025),'chest')
- bp('head',(0,0,.025),(0,0,.92),'neck')
+ bp('chest',(0,0,-1.20),(0,0,-.32),'spine')
+ bp('neck',(0,0,-.32),(nx,ny,.04),'chest')
+ bp('head',(nx,ny,.04),(0,0,.92),'neck')
  for label,sign in [('L',1),('R',-1)]:
   x=sign*.85*shoulder; leg_x=sign*.43*hip
-  bp('clavicle.'+label,(0,0,-.47),(x*.83,0,-.56),'chest')
-  bp('upper_arm.'+label,(x*.83,0,-.56),(x,0,-1.40),'clavicle.'+label)
+  bp('clavicle.'+label,(0,0,-.32),(x*.83,0,-.40),'chest')
+  bp('upper_arm.'+label,(x*.83,0,-.40),(x,0,-1.40),'clavicle.'+label)
   bp('forearm.'+label,(x,0,-1.40),(x,0,-2.48),'upper_arm.'+label)
   bp('hand.'+label,(x,0,-2.48),(x,0,-2.94),'forearm.'+label)
   bp('thigh.'+label,(leg_x,0,-2.30),(leg_x,0,-3.85),'pelvis')
   bp('shin.'+label,(leg_x,0,-3.85),(leg_x,0,-5.04),'thigh.'+label)
   bp('foot.'+label,(leg_x,0,-5.04),(leg_x,-.38,-5.21),'shin.'+label)
  # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
- rings_mesh('Neck transition',[(-.34,0,0,.29,.27),(-.10,0,0,.24,.23),(.02,0,0,.23,.22),(.15,0,0,.25,.24)],skin)
- rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.48,0,0,.83*shoulder,.31),(-.36,0,0,.60*shoulder,.28),(-.28,0,0,.29,.25)],top)
+ rings_mesh('Neck transition',[(-.30,0,0,.32,.29),(-.17,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.14,nx,ny,nrx*.93,nry*.93)],skin)
+ rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.52,0,0,.90*shoulder,.36),(-.40,0,0,.87*shoulder,.32),(-.29,0,0,.62*shoulder,.29),(-.20,nx*.25,ny*.25,.30,.27)],top)
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
   x=side*.85*shoulder
-  rings_mesh('Sleeve and arm',[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.05,x,0,.25*arm,.25*arm),(-.72,x*.94,0,.26*arm,.24*arm),(-.56,x*.83,0,.16*arm,.18*arm)],top if params.get('top_style')=='long_sleeve' else skin)
+  rings_mesh('Sleeve and arm',[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.05,x,0,.25*arm,.25*arm),(-.66,x*.94,0,.26*arm,.25*arm),(-.47,x*.86,0,.23*arm,.23*arm),(-.37,x*.78,0,.14*arm,.16*arm)],top if params.get('top_style')=='long_sleeve' else skin)
   ell('Palm',x,0,-2.59,.15,.105,.19,skin)
   for finger in range(4):
    fx=x+(finger-1.5)*.065
@@ -386,6 +428,17 @@ if '--full-body' in sys.argv:
   x=side*.43*hip
   rings_mesh('Leg',[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)],bottom)
   rings_mesh('Shoe',[(-5.30,x,-.17,.19,.34),(-5.25,x,-.20,.23,.43),(-5.14,x,-.18,.23,.42),(-5.04,x,-.09,.19,.28),(-4.99,x,0,.16,.19)],bottom)
+ # Fuse the trousers only (not the face or shoes), so pelvis and legs move as one garment.
+ if params.get('rig_preview') and params.get('bottom_style','pants')=='pants' and params.get('top_style')!='robe':
+  pieces=[o for o in bpy.context.scene.objects if o.get('ch_part') in ('pelvis','leg.L','leg.R')]
+  if len(pieces)==3:
+   bpy.ops.object.select_all(action='DESELECT')
+   for o in pieces: o.select_set(True)
+   bpy.context.view_layer.objects.active=next(o for o in pieces if o.get('ch_part')=='pelvis')
+   bpy.ops.object.join(); trousers=bpy.context.object; trousers.name='Continuous trousers'; trousers['ch_part']='pants'
+   mod=trousers.modifiers.new('Garment union','REMESH'); mod.mode='VOXEL'; mod.voxel_size=h*.018; bpy.ops.object.modifier_apply(modifier=mod.name)
+   mod=trousers.modifiers.new('Garment smoothing','SMOOTH'); mod.factor=.5; mod.iterations=4; bpy.ops.object.modifier_apply(modifier=mod.name)
+   for poly in trousers.data.polygons: poly.use_smooth=True
  # Fuse touching parts of the same material without destroying the face UV.
  for material in (() if params.get('rig_preview') else (skin,top,bottom)):
   parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
@@ -470,7 +523,7 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
  if not rig_body: raise RuntimeError('No body meshes available for rigging')
  bpy.ops.object.select_all(action='DESELECT')
  arm=bpy.data.armatures.new('CH-Rig'); rig=bpy.data.objects.new('CH-Rig',arm)
- bpy.context.collection.objects.link(rig); rig.show_in_front=True; rig['ch_body_type']='external' if external else 'builtin'
+ bpy.context.collection.objects.link(rig); rig.show_in_front=bool(params.get('show_rig',False)); rig['ch_body_type']='external' if external else 'builtin'
  bpy.context.view_layer.objects.active=rig; rig.select_set(True)
  bpy.ops.object.mode_set(mode='EDIT')
  H=hi.z-lo.z; X=(lo.x+hi.x)/2; Y=(lo.y+hi.y)/2
@@ -518,7 +571,15 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
   def transition(z,center,band,lower,upper):
    t=smooth((z-center+band)/(2*band)); return {lower:1-t,upper:t}
   def joint_z(name): return rig.data.bones[name].head_local.z
-  def body_weights(part,z):
+  def body_weights(part,z,x):
+   if part=='pants':
+    # Blend at the centerline near the garment crotch; below the split each leg deforms independently.
+    t=smooth((x-X+H*.018)/(H*.036))
+    weights={}
+    for side,mix in (('R',1-t),('L',t)):
+     for name,value in body_weights('leg.'+side,z,x).items():
+      weights[name]=weights.get(name,0.)+mix*value
+    return weights
    if part=='pelvis': return {'pelvis':1.}
    if part=='neck': return transition(z,joint_z('head'),H*.022,'neck','head')
    if part=='torso':
@@ -544,7 +605,8 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
    world=ob.matrix_world.copy()
    groups={}
    for v in ob.data.vertices:
-    weights=body_weights(ob['ch_part'],(world @ v.co).z)
+    q=world @ v.co
+    weights=body_weights(ob['ch_part'],q.z,q.x)
     for name,weight in weights.items():
      if weight<=0: continue
      if name not in groups: groups[name]=ob.vertex_groups.new(name=name)
@@ -609,6 +671,19 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
    pb=rig.pose.bones.get(name)
    if pb:
     pb.rotation_mode='XYZ'; pb.rotation_euler=rot; pb.keyframe_insert(data_path='rotation_euler',frame=frame)
+ # Ground the lowest evaluated shoe at each sampled frame. This corrects vertical float, not horizontal foot sliding.
+ if not external and pelvis:
+  shoes=[o for o in rig_body if o.get('ch_part','').startswith('foot.')]
+  if shoes:
+   inv=pelvis.bone.matrix_local.to_3x3().inverted()
+   for frame,offset,_ in frames:
+    scene.frame_set(frame); bpy.context.view_layer.update()
+    d=bpy.context.evaluated_depsgraph_get()
+    floor=min((e.matrix_world @ v.co).z for o in shoes for e in (o.evaluated_get(d),) for v in e.data.vertices)
+    correction=max(-H*.20,min(H*.20,-floor))
+    pelvis.location+=inv @ Vector((0,0,correction))
+    pelvis.keyframe_insert(data_path='location',frame=frame)
+   rig['ch_ground_corrected']=True
  action=rig.animation_data.action if rig.animation_data else None
  if action:
   action.name='CH Seamless Walk' if params['motion_preview']=='walk' else 'CH Seamless Idle'
@@ -625,6 +700,9 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
      return None
   return None
  bpy.app.timers.register(start_motion,first_interval=1.0)
+if '--full-body' in sys.argv and 'rig' in locals() and not params.get('show_rig',False):
+ rig.select_set(False)
+ rig.hide_set(True)
 mid=(lo+hi)/2
 h=(hi-lo).length
 bpy.context.scene.unit_settings.system='METRIC'
@@ -781,6 +859,9 @@ for screen in bpy.data.screens:
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
  rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
  ttk.Checkbutton(controls,text='啟用人物骨架（內建／外部人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
+ show_rig=tk.BooleanVar(value=appearance.get('show_rig',False))
+ ttk.Checkbutton(controls,text='顯示骨架（預覽）',variable=show_rig,command=lambda:appearance.update(show_rig=show_rig.get())).pack()
+ ttk.Label(controls,text='預設隱藏骨架，可在 Blender 大綱視窗重新顯示。',wraplength=270).pack(pady=2)
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
  ttk.Button(controls,text='站立動畫（Blender）',command=lambda:preview_character('sway')).pack(pady=4)
  ttk.Button(controls,text='步行動畫（Blender，原地）',command=lambda:preview_character('walk')).pack(pady=4)
@@ -1527,7 +1608,7 @@ def reference_thumbnail(item):
  import io, urllib.request
  url=item.get('thumbnail') or item.get('asset_url','')
  if not reference_https(url,'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
  limit=4*1024*1024
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
@@ -1552,7 +1633,7 @@ def reference_resolve_video(item):
  path=unquote(urlsplit(source).path)
  if not path.startswith('/wiki/File:') or len(path)>1024: raise ValueError('無法辨識 Commons 影片頁面')
  params={'action':'query','titles':path[len('/wiki/'):],'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiextmetadatafilter':'LicenseShortName','format':'json'}
- req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)'})
+ req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)'})
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'commons.wikimedia.org'): raise ValueError('無效的 Commons 回應')
   raw=r.read(1024*1024+1)
@@ -1604,7 +1685,7 @@ def reference_video_bytes(item,cancel):
  formats={'video/webm':'matroska','video/mp4':'mov','video/ogg':'ogg','application/ogg':'ogg'}
  if not reference_https(url,'upload.wikimedia.org') or mime not in formats: raise ValueError('不支援的影片來源或格式')
  limit=16*1024*1024
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
  chunks=[]; size=0; end=time.monotonic()+35
  if cancel.is_set(): raise RuntimeError('已取消')
  with reference_opener().open(req,timeout=10) as r:
