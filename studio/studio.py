@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.9'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -588,6 +588,76 @@ def model_center():
  btn=ttk.Button(win,text='重新掃描模型',command=scan); btn.pack(pady=3)
  ttk.Button(win,text='複製所選模型 ID',command=copy_id).pack(pady=3)
  scan()
+def core_tasks():
+ import threading,queue,urllib.request,time
+ win=tk.Toplevel(root); win.title('CH-Core 任務與引擎管理'); win.geometry('760x520')
+ jobs=queue.Queue(); events=queue.Queue(); running=False
+ provider=tk.StringVar(value='LM Studio'); action=tk.StringVar(value='檢查服務')
+ ttk.Combobox(win,textvariable=provider,values=['LM Studio','Ollama','llama.cpp','LocalAI','ComfyUI'],state='readonly').pack(fill='x',padx=12,pady=4)
+ ttk.Combobox(win,textvariable=action,values=['檢查服務','啟動服務','GPU 資源檢查','相容服務備援搜尋'],state='readonly').pack(fill='x',padx=12,pady=4)
+ log=tk.Text(win,height=18); log.pack(fill='both',expand=True,padx=12,pady=6)
+ def probe(name,port,path):
+  with urllib.request.urlopen('http://127.0.0.1:'+str(port)+path,timeout=3) as response: data=json.load(response)
+  if not isinstance(data,dict) or ('data' if path=='/v1/models' else 'system') not in data: raise RuntimeError('API 回應格式不符')
+  return name+' API 可連線'
+ def execute(name,task):
+  flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
+  entry=next(p for p in CH_PROVIDERS if p[1]==name)
+  _,_,port,path,_=entry
+  if task=='GPU 資源檢查':
+   result=subprocess.run(['nvidia-smi','--query-gpu=name,memory.total,memory.free','--format=csv,noheader'],capture_output=True,text=True,timeout=10,creationflags=flags)
+   if result.returncode: raise RuntimeError(result.stderr or 'GPU 查詢失敗')
+   return result.stdout.strip()
+  if task=='相容服務備援搜尋':
+   available=[]
+   for _,n,p,h,_ in CH_PROVIDERS:
+    if h!='/v1/models': continue
+    try: available.append(probe(n,p,h))
+    except Exception: pass
+   return '；'.join(available) or '沒有可連線的相容服務'
+  if task=='檢查服務': return probe(name,port,path)
+  try: return probe(name,port,path)
+  except Exception: pass
+  if name=='LM Studio':
+   cli=shutil.which('lms') or str(Path.home()/'.lmstudio'/'bin'/'lms.exe')
+   result=subprocess.run([cli,'server','start','--port',str(port)],capture_output=True,text=True,timeout=60,creationflags=flags)
+   if result.returncode: raise RuntimeError(result.stderr or result.stdout)
+  elif name=='Ollama':
+   cli=shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs'/'Ollama'/'ollama.exe')
+   subprocess.Popen([cli,'serve'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+  else: raise RuntimeError('此引擎尚無安全的自動啟動設定，請先自行啟動')
+  for attempt in range(15):
+   try: return probe(name,port,path)
+   except Exception: time.sleep(1)
+  raise RuntimeError('啟動後 API 仍無法連線')
+ def worker():
+  while True:
+   try: name,task=jobs.get_nowait()
+   except queue.Empty: break
+   events.put('執行：'+name+' / '+task)
+   try: events.put('完成：'+execute(name,task))
+   except Exception as e: events.put('失敗：'+str(e))
+   finally: jobs.task_done()
+  events.put(None)
+ def poll_tasks():
+  nonlocal running
+  try:
+   while True:
+    item=events.get_nowait()
+    if item is None:
+     running=False
+     if not jobs.empty(): start()
+     return
+    log.insert('end',item+chr(10)); log.see('end')
+  except queue.Empty: win.after(200,poll_tasks)
+ def start():
+  nonlocal running
+  if running: return
+  running=True; threading.Thread(target=worker,daemon=True).start(); win.after(200,poll_tasks)
+ def enqueue():
+  jobs.put((provider.get(),action.get())); log.insert('end','已排入任務'+chr(10)); start()
+ ttk.Button(win,text='加入任務佇列',command=enqueue).pack(pady=4)
+ ttk.Label(win,text='此佇列僅管理診斷及啟動任務，不會控制其他生成視窗的 GPU 使用。',wraplength=700).pack(pady=4)
 def core_center():
  import threading,queue,urllib.request
  win=tk.Toplevel(root); win.title('CH-Core AI 核心管理'); win.geometry('790x480')
@@ -625,6 +695,7 @@ def core_center():
   win.after(200,poll_core)
  btn=ttk.Button(win,text='重新偵測 AI 引擎與 GPU',command=scan); btn.pack(pady=4)
  ttk.Label(win,text='服務可連線不代表模型已載入或生成能力已驗證。').pack(pady=4)
+ ttk.Button(win,text='AI 任務與引擎管理',command=core_tasks).pack(pady=4)
  ttk.Button(win,text='AI 模型管理中心',command=model_center).pack(pady=4)
  ttk.Button(win,text='多媒體管理中心',command=multimedia_center).pack(pady=4)
  scan()
