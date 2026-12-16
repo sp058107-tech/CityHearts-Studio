@@ -1,0 +1,57 @@
+{
+  "scope": "Non-explicit character creation and general game production",
+  "references": [
+    {
+      "name": "ILLUSION Honey Select 2",
+      "source": "https://hs2steam.illusion.rip/manual/readme_en.html",
+      "topics": [
+        "morph sliders",
+        "character cards",
+        "outfit presets",
+        "pose and lighting preview"
+      ]
+    },
+    {
+      "name": "MeshedVR Virt-a-Mate",
+      "source": "https://hub.virtamate.com/wiki/about_vam/",
+      "topics": [
+        "joint physics",
+        "collision",
+        "motion capture",
+        "scene composition"
+      ]
+    },
+    {
+      "name": "Daz 3D",
+      "source": "https://www.daz3d.com/",
+      "topics": [
+        "base mesh",
+        "morph targets",
+        "materials",
+        "rendering"
+      ]
+    },
+    {
+      "name": "Indie visual novel workflow",
+      "topics": [
+        "branching dialogue",
+        "relationship state",
+        "event scheduling",
+        "save migration",
+        "asset reuse"
+      ],
+      "status": "research direction"
+    }
+  ],
+  "implementation_priority": [
+    "licensed continuous base mesh",
+    "topology-preserving morphs",
+    "character preset schema",
+    "independent clothing",
+    "rig and skin weights",
+    "scene graph",
+    "timeline",
+    "NPC state"
+  ],
+  "policy": "Study public documentation; no proprietary asset extraction or redistribution; verify licenses separately."
+}
