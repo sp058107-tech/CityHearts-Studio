@@ -1,8 +1,8 @@
-import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os
+import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, subprocess
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.10'
+VERSION='0.10.1'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
 def ver(s):
@@ -68,8 +68,14 @@ def show(root,base,is_busy):
    cfg.write_text(json.dumps({'url':u}),encoding='utf-8')
  def apply(p):
   if is_busy(): raise ValueError('生成中，不能更新')
-  if not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新後將關閉工作室，請重新開啟 Start.bat。繼續？'): return
-  new=install(base,p); messagebox.showinfo('更新完成','已更新至 '+new+'，請重新開啟 Start.bat。'); root.destroy()
+  if not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新完成後將自動重新啟動工作室。繼續？'): return
+  new=install(base,p)
+  try:
+   helper="import os,sys,time,subprocess; time.sleep(2); subprocess.Popen([sys.executable,sys.argv[1]],cwd=sys.argv[2],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))"
+   subprocess.Popen([sys.executable,'-c',helper,str(base/'studio.py'),str(base)],cwd=str(base),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+  except OSError as e:
+   messagebox.showwarning('更新完成','已更新至 '+new+'，但無法自動重開，請手動開啟 Start.bat。\n'+str(e))
+  root.destroy()
  def local():
   p=filedialog.askopenfilename(filetypes=[('更新 ZIP','*.zip')]);
   if p:
