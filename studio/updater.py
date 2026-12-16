@@ -2,7 +2,7 @@ import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, su
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.19.2'
+VERSION='0.19.3'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
 def secure_open(url,timeout):
@@ -98,7 +98,7 @@ def show(root,base,is_busy):
   def close_progress():
    cancel.set(); progress.destroy()
   progress.protocol('WM_DELETE_WINDOW',close_progress)
-  progress.bind('<Escape>',lambda e:close_progress())
+  progress.bind('<Escape>',lambda e:(close_progress(),'break')[1])
   label=ttk.Label(progress,text='檢查版本…'); label.pack(pady=12)
   bar=ttk.Progressbar(progress,maximum=100,mode='indeterminate'); bar.pack(fill='x',padx=20,pady=8); bar.start(12)
   q=queue.Queue()
@@ -130,7 +130,7 @@ def show(root,base,is_busy):
      if kind=='stage': label.configure(text=value)
      elif kind=='percent': bar.stop(); bar.configure(mode='determinate',value=value)
      elif kind=='ready':
-      progress.protocol('WM_DELETE_WINDOW',lambda:None); progress.unbind('<Escape>');
+      progress.protocol('WM_DELETE_WINDOW',lambda:None); progress.bind('<Escape>',lambda e:'break');
       for child in progress.winfo_children():
        if isinstance(child,ttk.Button): child.configure(state='disabled')
       bar.stop(); bar.configure(mode='determinate',value=96); label.configure(text='驗證及安裝，完成後自動重啟…'); progress.update_idletasks()
@@ -159,7 +159,7 @@ def show(root,base,is_busy):
   except Exception as e: messagebox.showerror('清理失敗',str(e))
  w=tk.Toplevel(root); w.title('City Hearts 更新中心'); w.geometry('460x350'); w.transient(root)
  w.protocol('WM_DELETE_WINDOW',w.destroy)
- w.bind('<Escape>',lambda e:w.destroy())
+ w.bind('<Escape>',lambda e:(w.destroy(),'break')[1])
  ttk.Label(w,text='目前版本 '+VERSION).pack(pady=12)
  for t,f in [('設定線上更新來源',configure),('檢查線上更新',online),('匯入新版 ZIP 更新',local),('移除舊版程式備份',cleanup)]: ttk.Button(w,text=t,command=f).pack(fill='x',padx=25,pady=5)
  ttk.Label(w,text='更新僅替換程式檔案，保留 projects 資料夾。').pack(pady=8)
