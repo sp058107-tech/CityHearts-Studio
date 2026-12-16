@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.17'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.18'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -528,7 +528,7 @@ def analyze_photo(automatic=False,generate=False):
      command('load',model,'--context-length',str(context),timeout=180)
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((768,768) if context==2048 else (1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
+   prompt='以繁體中文分析照片中主要人物的可見外觀，只輸出合法 JSON 物件，不得加入註解、Markdown、尾端逗號或額外說明。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
    data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
    req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
    with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
@@ -574,7 +574,12 @@ def analyze_photo(automatic=False,generate=False):
   try:
    raw=output.get('1.0','end-1c').strip()
    if raw.startswith('```'): raw=chr(10).join(raw.splitlines()[1:]).rsplit('```',1)[0]
-   data=json.loads(raw).get('appearance',{})
+   # Preserve quoted strings while stripping comments and trailing commas.
+   raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
+   raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
+   parsed=json.loads(raw)
+   if not isinstance(parsed,dict): raise ValueError('辨識結果必須為 JSON 物件')
+   data=parsed.get('appearance',{})
    if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
    new={}
    if data.get('hair_style') in ('short','long'): new['hair_style']=data['hair_style']
