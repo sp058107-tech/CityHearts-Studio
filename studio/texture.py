@@ -31,7 +31,7 @@ def bake(mesh, photo, v, f, detector):
         weight=np.exp(-np.sum((coords-anchor)**2,axis=-1)/(2*sigma*sigma))
         correction+=weight[...,None]*delta
         weights+=weight
-    coords+=correction/np.maximum(weights[...,None],1.)
+    coords+=correction/np.maximum(weights[...,None],.35)
     sampled=cv2.remap(rgb,coords[:,:,0].astype('float32'),coords[:,:,1].astype('float32'),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
     # Use dense facial landmarks when available, otherwise projected MICA contour.
     x1,y1,x2,y2=face.bbox; span=max(float(span),1.)
@@ -39,7 +39,7 @@ def bake(mesh, photo, v, f, detector):
     pts=np.asarray(landmarks)[:,:2] if landmarks is not None and np.asarray(landmarks).shape[0]==68 else np.c_[k[:,:2],np.ones(68)]@coef
     # Inset jaw contour to avoid hair and earrings; extend brows toward forehead.
     center=target.mean(0); jaw=pts[:17]*.88+center*.12
-    brow=pts[17:27].copy(); brow[:,1]-=.12*span
+    brow=pts[17:27].copy(); brow[:,1]-=.06*span
     hull=cv2.convexHull(np.rint(np.vstack([jaw,brow])).astype(np.int32))
     mask=np.zeros(rgb.shape[:2],np.uint8); cv2.fillConvexPoly(mask,hull,255)
     dist=cv2.distanceTransform(mask,cv2.DIST_L2,5)
@@ -48,7 +48,7 @@ def bake(mesh, photo, v, f, detector):
     samples=[]
     for pt in [target[:2].mean(0)+[0,-.38*span],target[2]+[-.25*span,.06*span],target[2]+[.25*span,.06*span]]:
         px,py=np.clip(np.rint(pt).astype(int),[0,0],[rgb.shape[1]-1,rgb.shape[0]-1]); r=max(2,int(span*.07)); samples.append(rgb[max(0,py-r):py+r+1,max(0,px-r):px+r+1].reshape(-1,3))
-    skin=np.median(np.concatenate(samples),axis=0)
+    skin=np.median(np.concatenate(samples[1:]),axis=0)
     # Reject unusually dark or chromatically different pixels near the face boundary.
     lab=cv2.cvtColor(rgb,cv2.COLOR_RGB2LAB).astype(np.float32)
     sl=cv2.cvtColor(skin.astype(np.uint8).reshape(1,1,3),cv2.COLOR_RGB2LAB).astype(np.float32)[0,0]
