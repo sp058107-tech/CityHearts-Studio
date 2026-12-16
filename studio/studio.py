@@ -6,11 +6,26 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.9'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.10'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
-panes=ttk.Panedwindow(root,orient='horizontal'); panes.pack(fill='both',expand=True,padx=8); left=ttk.Frame(panes,padding=8); right=ttk.Frame(panes,padding=8); panes.add(left,weight=1); panes.add(right,weight=3)
+panes=ttk.Panedwindow(root,orient='horizontal'); panes.pack(fill='both',expand=True,padx=8); left_shell=ttk.Frame(panes); right=ttk.Frame(panes,padding=8); panes.add(left_shell,weight=1); panes.add(right,weight=3)
+left_scroll=tk.Canvas(left_shell,highlightthickness=0,width=350)
+left_bar=ttk.Scrollbar(left_shell,orient='vertical',command=left_scroll.yview)
+left_bar.pack(side='right',fill='y'); left_scroll.pack(side='left',fill='both',expand=True)
+left_scroll.configure(yscrollcommand=left_bar.set)
+left=ttk.Frame(left_scroll,padding=8); left_window=left_scroll.create_window((0,0),window=left,anchor='nw')
+left.bind('<Configure>',lambda e:left_scroll.configure(scrollregion=left_scroll.bbox('all')))
+left_scroll.bind('<Configure>',lambda e:left_scroll.itemconfigure(left_window,width=e.width))
+def left_wheel(e):
+ widget=e.widget
+ while widget is not None:
+  if widget==left_shell:
+   if isinstance(e.widget,ttk.Combobox): return
+   left_scroll.yview_scroll(-int(e.delta/120) if abs(e.delta)>=120 else (-1 if e.delta>0 else 1),'units'); return 'break'
+  widget=getattr(widget,'master',None)
+root.bind_all('<MouseWheel>',left_wheel,add='+')
 ttk.Label(left,text='原始參考照片（獨立保存）').pack(); preview=ttk.Label(left,text='尚未匯入照片'); preview.pack(pady=8)
 status=tk.StringVar(value='等待操作'); ttk.Label(right,textvariable=status).pack(fill='x'); canvas=tk.Canvas(right,bg='#202733',highlightthickness=0); canvas.pack(fill='both',expand=True); ttk.Label(right,text='拖曳旋轉｜滾輪縮放｜灰模／照片投影材質預覽（實驗版）').pack()
 log=tk.Text(root,height=9,wrap='word'); log.pack(fill='x',padx=8,pady=8)
@@ -426,7 +441,7 @@ def analyze_photo(automatic=False,generate=False):
     resultbox.put(('download','需要下載 Qwen2.5-VL-3B 量化視覺模型，可能需要數 GB 磁碟空間及網路流量。'))
     if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
     resultbox.put(('progress','正在下載視覺模型，請勿關閉程式…'))
-    command('get','qwen2.5-vl-3b','--gguf','--quantization','Q4_K_M','--yes',timeout=3600)
+    command('get','qwen2.5-vl-3b@q4_k_m','--yes',timeout=3600)
     models=get_models()
     model=next((m['id'] for m in models if vision(m)),None)
     if not model: raise RuntimeError('下載後尚未偵測到視覺模型，請確認 LM Studio 模型清單')
@@ -448,13 +463,13 @@ def analyze_photo(automatic=False,generate=False):
   try: kind,val=resultbox.get_nowait()
   except queue.Empty: win.after(200,check_result); return
   if kind=='download':
-   download_decision.put(messagebox.askyesno('下載 AI 視覺模型',val+'\\n是否允許下載？',parent=win))
+   download_decision.put(messagebox.askyesno('下載 AI 視覺模型',val+'\n是否允許下載？',parent=win))
    win.after(200,check_result); return
   if kind=='progress':
    output.delete('1.0','end'); output.insert('end',val)
    win.after(200,check_result); return
-  output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
-  start.configure(state='normal')
+  output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
+  start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
   if kind=='ok' and automatic and photo==source_photo: apply_appearance(True)
   if generate and not finished[0]:
    finished[0]=True; busy=False
@@ -465,7 +480,7 @@ def analyze_photo(automatic=False,generate=False):
     appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
-  start.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
+  start.configure(state='disabled'); apply_btn.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
  def save():
   p=filedialog.asksaveasfilename(parent=win,defaultextension='.txt',filetypes=[('文字報告','*.txt')])
@@ -475,7 +490,7 @@ def analyze_photo(automatic=False,generate=False):
   if photo!=source_photo: messagebox.showwarning('提示','照片已變更，請重新辨識',parent=win); return
   try:
    raw=output.get('1.0','end-1c').strip()
-   if raw.startswith('```'): raw=raw.split('\\n',1)[1].rsplit('```',1)[0]
+   if raw.startswith('```'): raw=chr(10).join(raw.splitlines()[1:]).rsplit('```',1)[0]
    data=json.loads(raw).get('appearance',{})
    if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
    new={}
@@ -494,7 +509,7 @@ def analyze_photo(automatic=False,generate=False):
    if auto: say('AI 已自動套用可見外觀預覽參數')
    else: messagebox.showinfo('完成','已套用預覽參數，請開啟 3D 髮型預覽。',parent=win)
   except Exception as e: messagebox.showerror('套用失敗',str(e),parent=win)
- ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance).pack(pady=5)
+ apply_btn=ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance,state='disabled'); apply_btn.pack(pady=5)
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
