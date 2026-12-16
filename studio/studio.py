@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.10.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.11'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -156,7 +156,7 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
-def eye_preview():
+def eye_preview(brows=False):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
  if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
@@ -165,6 +165,7 @@ def eye_preview():
  script.write_text("""import bpy, sys
 from mathutils import Vector
 p=sys.argv[sys.argv.index('--')+1]
+brows='--brows' in sys.argv
 bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
 bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
 objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
@@ -187,12 +188,30 @@ for side in (-1,1):
   bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r*ratio,location=pos+Vector((0,-r*offset,0)))
   o=bpy.context.object; o.name=label+'_'+name; o.scale.y=.18; o.data.materials.append(material); o.parent=eye; o.matrix_parent_inverse=eye.matrix_world.inverted()
   for poly in o.data.polygons: poly.use_smooth=True
+if brows:
+ import math
+ hair=mat('Brow and lash',(.055,.035,.025))
+ def strand(name,points,radius):
+  cu=bpy.data.curves.new(name,'CURVE'); cu.dimensions='3D'; cu.bevel_depth=radius; cu.bevel_resolution=2
+  sp=cu.splines.new('POLY'); sp.points.add(len(points)-1)
+  for q,p in zip(sp.points,points): q.co=(*p,1)
+  ob=bpy.data.objects.new(name,cu); bpy.context.collection.objects.link(ob); cu.materials.append(hair)
+ for side in (-1,1):
+  label='L' if side<0 else 'R'
+  x=mid.x+side*w*.16; z=mid.z+h*.12; r=w*.075; y=lo.y
+  for i in range(25):
+   t=i/24; dx=(t-.5)*r*2.5
+   zz=z+r*1.65+math.sin(t*math.pi)*r*.35
+   strand('Brow_'+label+'_'+str(i),[(x+dx,y,zz),(x+dx+side*r*.15,y-r*.05,zz+r*.18)],r*.025)
+  for i in range(17):
+   t=i/16; dx=(t-.5)*r*1.8; zz=z+math.sqrt(max(0,r*r-dx*dx))*.72
+   strand('Lash_'+label+'_'+str(i),[(x+dx,y,zz),(x+dx*1.1,y-r*.15,zz+r*.12),(x+dx*1.2,y-r*.22,zz+r*.25)],r*.012)
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
    sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else []))
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -221,6 +240,7 @@ if pts:
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
 tools={}
+ttk.Button(bar,text="眉毛睫毛預覽",command=lambda:eye_preview(True)).pack(side="right",padx=5)
 ttk.Button(bar,text="獨立眼球預覽",command=eye_preview).pack(side="right",padx=5)
 ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",padx=5)
 for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('開啟混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('開啟 LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]: ttk.Button(left,text=label,command=fn).pack(fill='x',pady=2)
