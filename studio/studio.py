@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.5'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.6'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -422,6 +422,45 @@ if '--full-body' in sys.argv:
  pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
  lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
  hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
+if '--full-body' in sys.argv and params.get('rig_preview') and body_path and 'imported' in locals() and imported:
+ # Experimental A-pose rig, after final model scaling.
+ bpy.ops.object.select_all(action='DESELECT')
+ arm=bpy.data.armatures.new('CH-Rig'); rig=bpy.data.objects.new('CH-Rig',arm)
+ bpy.context.collection.objects.link(rig); rig.show_in_front=True
+ bpy.context.view_layer.objects.active=rig; rig.select_set(True)
+ bpy.ops.object.mode_set(mode='EDIT')
+ H=hi.z-lo.z; X=(lo.x+hi.x)/2; Y=(lo.y+hi.y)/2
+ def joint(x,z): return (X+x*H,Y,lo.z+z*H)
+ def bone(name,a,b,parent=None):
+  k=arm.edit_bones.new(name); k.head=joint(*a); k.tail=joint(*b)
+  if parent: k.parent=arm.edit_bones[parent]
+ bone('pelvis',(0,.48),(0,.56))
+ bone('spine',(0,.56),(0,.72),'pelvis')
+ bone('chest',(0,.72),(0,.82),'spine')
+ bone('neck',(0,.82),(0,.88),'chest')
+ bone('head',(0,.88),(0,.98),'neck')
+ for side,sign in [('L',1),('R',-1)]:
+  bone('clavicle.'+side,(0,.82),(sign*.10,.80),'chest')
+  bone('upper_arm.'+side,(sign*.10,.80),(sign*.16,.64),'clavicle.'+side)
+  bone('forearm.'+side,(sign*.16,.64),(sign*.20,.49),'upper_arm.'+side)
+  bone('hand.'+side,(sign*.20,.49),(sign*.21,.44),'forearm.'+side)
+  bone('thigh.'+side,(sign*.055,.49),(sign*.065,.27),'pelvis')
+  bone('shin.'+side,(sign*.065,.27),(sign*.065,.055),'thigh.'+side)
+  bone('foot.'+side,(sign*.065,.055),(sign*.065,.015),'shin.'+side)
+ bpy.ops.object.mode_set(mode='OBJECT')
+ for ob in imported:
+  bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); rig.select_set(True)
+  bpy.context.view_layer.objects.active=rig
+  try:
+   bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+   for mod in ob.modifiers:
+    if mod.type=='ARMATURE': mod.use_deform_preserve_volume=True
+  except RuntimeError as e: print('CH-Rig weight error:',e)
+ # Keep separate face and hair rigidly attached to head bone.
+ for ob in all_objs:
+  if ob in imported or ob.parent is not None: continue
+  world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone='head'; ob.matrix_world=world
+ bpy.ops.object.select_all(action='DESELECT'); rig.select_set(True); bpy.context.view_layer.objects.active=rig
 mid=(lo+hi)/2
 h=(hi-lo).length
 bpy.context.scene.unit_settings.system='METRIC'
@@ -569,6 +608,8 @@ for screen in bpy.data.screens:
   appearance.update({k:v.get() for k,v in adjustments.items()})
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
+ rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
+ ttk.Checkbutton(controls,text='實驗骨架及自動蒙皮（外部 A 姿勢人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
