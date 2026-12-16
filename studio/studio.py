@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.3'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.4'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1195,51 +1195,28 @@ def search_commons(query, limit=10, video=False):
             results.append({"title":page["title"],"source_url":info.get("descriptionurl",""),"asset_url":info.get("url",""),"thumbnail":info.get("thumburl",""),"creator":meta.get("Artist",{}).get("value",""),"license":meta.get("LicenseShortName",{}).get("value",""),"license_url":meta.get("LicenseUrl",{}).get("value",""),"review":"pending"})
     return results
 
+# Online references are session-only metadata; no media or metadata files are written.
+online_references=[]
 def auto_reference_search(data):
- # Only generic, whitelisted appearance terms leave the local computer.
  hair={'short':'short hair','long':'long hair'}.get(data.get('hair_style'),'human hairstyle')
  top={'short_sleeve':'short sleeve shirt','long_sleeve':'long sleeve shirt','sleeveless':'sleeveless shirt'}.get(data.get('top_style'),'human clothing')
  bottom={'pants':'trousers','shorts':'shorts','skirt':'skirt'}.get(data.get('bottom_style'),'clothing')
  def worker():
-  import tempfile
   from urllib.parse import urlparse
   allowed={'cc0','cc0 1.0','public domain','public domain mark 1.0','pdm'}
-  try:
-   store=ReferenceStore(); count=0; clips=[]
-   for q in (hair,top,bottom,'human standing pose'):
-    try:
-     for item in search_commons(q,12):
-      if count>=12: break
-      if item['license'].strip().lower() not in allowed: continue
-      url=item['asset_url']; parsed=urlparse(url)
-      if parsed.scheme!='https' or parsed.hostname!='upload.wikimedia.org': continue
-      try:
-       with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.21.3 reference research'}),timeout=20) as resp:
-        if urlparse(resp.geturl()).hostname!='upload.wikimedia.org': continue
-        raw=resp.read(20*1024*1024+1)
-       if len(raw)>20*1024*1024: continue
-       with tempfile.TemporaryDirectory() as tmp:
-        p=Path(tmp)/'reference.img'; p.write_bytes(raw)
-        _,added=store.import_image(p,'網路參考',item['source_url'],item['creator'],item['license'])
-        count+=int(added)
-      except Exception: continue
-    except Exception as e: events.put(('log','參考搜尋失敗：'+str(e)))
-   for q in ('human walking filetype:video','human standing motion filetype:video'):
-    try:
-     for item in search_commons(q,12,video=True):
-      if item['license'].strip().lower() in allowed and urlparse(item['asset_url']).hostname=='upload.wikimedia.org': clips.append(item)
-    except Exception as e: events.put(('log','影片參考搜尋失敗：'+str(e)))
-   # Keep video links and provenance, not large media downloads.
-   dest=store.root/'video_references.json'
-   old=[]
-   if dest.exists():
-    try: old=json.loads(dest.read_text(encoding='utf-8'))
-    except Exception: pass
-   merged={x['asset_url']:x for x in old+clips if isinstance(x,dict) and x.get('asset_url')}
-   dest.write_text(json.dumps(list(merged.values()),ensure_ascii=False,indent=2),encoding='utf-8')
-   events.put(('log',f'AI 自動參考：新增圖片 {count} 張，影片來源 {len(clips)} 筆。'))
-  except Exception as e: events.put(('log','自動參考失敗：'+str(e)))
+  found={}; errors=[]
+  for q,video in [(hair,False),(top,False),(bottom,False),('human standing pose',False),('human walking filetype:video',True),('human standing motion filetype:video',True)]:
+   try:
+    for item in search_commons(q,12,video=video):
+     url=urlparse(item['asset_url'])
+     if item['license'].strip().lower() not in allowed or url.scheme!='https' or url.hostname!='upload.wikimedia.org': continue
+     found[item['asset_url']]=dict(item,media_type='影片' if video else '圖片')
+   except Exception as e: errors.append(str(e))
+  online_references[:]=list(found.values())
+  events.put(('log',f'AI 線上參考：圖片 {sum(x["media_type"]=="圖片" for x in found.values())} 筆，影片 {sum(x["media_type"]=="影片" for x in found.values())} 筆；未下載素材。'))
+  if errors: events.put(('log','部分參考搜尋失敗：'+errors[0]))
  threading.Thread(target=worker,daemon=True).start()
+
 
 def reference_center():
  win=tk.Toplevel(root); win.title('CH-Reference 資源中心'); win.geometry('850x550')
@@ -1266,8 +1243,23 @@ def reference_center():
   if errors: messagebox.showwarning('部分圖片未匯入','\n'.join(errors[:10]),parent=win)
  ttk.Button(win,text='匯入本機參考圖片',command=add).pack(pady=4)
  ttk.Button(win,text='開啟本機資源資料夾',command=lambda:os.startfile(str(store.root))).pack(pady=4)
- ttk.Label(win,text='網路參考由 AI 自動搜尋').pack(pady=4)
- ttk.Label(win,text='本機匯入免審查；網路素材保留授權檢查。圖片儲存於本機。').pack(pady=4)
+ def show_online():
+  sub=tk.Toplevel(win); sub.title('AI 線上參考（不下載）'); sub.geometry('760x420')
+  listing=tk.Listbox(sub); listing.pack(fill='both',expand=True,padx=8,pady=8)
+  items=list(online_references)
+  for item in items: listing.insert('end',item['media_type']+' | '+item['title']+' | '+item['license'])
+  if not items: listing.insert('end','目前沒有線上參考，請先進行 AI 照片辨識。')
+  def open_source():
+   sel=listing.curselection()
+   if sel and sel[0]<len(items):
+    from urllib.parse import urlparse
+    url=items[sel[0]]['source_url']; p=urlparse(url)
+    if p.scheme=='https' and p.hostname=='commons.wikimedia.org': webbrowser.open(url)
+  ttk.Button(sub,text='查看原始來源',command=open_source).pack(pady=4)
+  ttk.Button(sub,text='關閉（ESC）',command=sub.destroy).pack(pady=4)
+  sub.bind('<Escape>',lambda e:(sub.destroy(),'break')[1])
+ ttk.Button(win,text='查看 AI 線上參考',command=show_online).pack(pady=4)
+ ttk.Label(win,text='本機匯入免審查；網路參考僅保留當次連線資訊，不下載素材。').pack(pady=4)
  refresh()
 ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
 
