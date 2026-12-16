@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.15'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.16'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -413,6 +413,16 @@ def analyze_photo(automatic=False,generate=False):
  win=tk.Toplevel(root); win.title('AI 照片辨識'); win.geometry('650x580')
  ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
+ progress_text=tk.StringVar(value='等待辨識')
+ ttk.Label(win,textvariable=progress_text).pack(fill='x',padx=8)
+ progress_bar=ttk.Progressbar(win,mode='indeterminate',maximum=100); progress_bar.pack(fill='x',padx=8,pady=4)
+ started=[0.0]; percent=[None]; phase=['等待辨識']; active=[False]
+ def tick():
+  if active[0]:
+   elapsed=int(time.monotonic()-started[0])
+   progress_text.set(phase[0]+(' ｜ '+str(percent[0])+'%' if percent[0] is not None else '')+f' ｜ {elapsed//60:02d}:{elapsed%60:02d}')
+  win.after(500,tick)
+ win.after(500,tick)
  resultbox=queue.Queue(); source_photo=photo
  selected_backend=ai_backend.get(); custom_endpoint=ai_endpoint.get().strip(); preferred_model=ai_model.get().strip()
  download_decision=queue.Queue()
@@ -446,6 +456,25 @@ def analyze_photo(automatic=False,generate=False):
    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
    def command(*args,timeout=90):
     if not cli: raise RuntimeError('找不到 LM Studio CLI，請先安裝或啟用 CLI')
+    if args[0]=='get':
+     import re
+     lines=[]
+     with subprocess.Popen([cli,*args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace',creationflags=flags) as proc:
+      def read_output():
+       for line in proc.stdout:
+        lines.append(line)
+        if len(lines)>100: del lines[0]
+        matches=re.findall(r'(\d{1,3}(?:\.\d+)?)\s*%',line)
+        if matches:
+         n=float(matches[-1])
+         if 0<=n<=100: resultbox.put(('percent',n))
+      reader=threading.Thread(target=read_output,daemon=True); reader.start()
+      try: code=proc.wait(timeout=timeout)
+      except subprocess.TimeoutExpired:
+       proc.kill(); proc.wait(); raise
+      reader.join(timeout=3)
+      if code: raise RuntimeError(''.join(lines).strip() or '下載失敗')
+      return ''.join(lines)
     r=subprocess.run([cli,*args],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=flags)
     if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip() or 'LM Studio 指令失敗')
     return r.stdout
@@ -507,9 +536,14 @@ def analyze_photo(automatic=False,generate=False):
   if kind=='download':
    download_decision.put(messagebox.askyesno('下載 AI 視覺模型',val+'\n是否允許下載？',parent=win))
    win.after(200,check_result); return
+  if kind=='percent':
+   percent[0]=val; progress_bar.stop(); progress_bar.configure(mode='determinate',value=val)
+   win.after(20,check_result); return
   if kind=='progress':
+   phase[0]=val; percent[0]=None; progress_bar.stop(); progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
    output.delete('1.0','end'); output.insert('end',val)
    win.after(200,check_result); return
+  active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
   output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
   if kind=='ok' and automatic and photo==source_photo: apply_appearance(True)
@@ -522,6 +556,7 @@ def analyze_photo(automatic=False,generate=False):
     appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
+  active[0]=True; started[0]=time.monotonic(); percent[0]=None; phase[0]='正在辨識'; progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
   start.configure(state='disabled'); apply_btn.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
  def save():
@@ -822,4 +857,5 @@ for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:la
 from updater import show as show_update
 ttk.Button(bar,text="更新中心",command=lambda:show_update(root,base,lambda:busy)).pack(side="right",padx=5)
 root.after(100,detect)
+root.protocol('WM_DELETE_WINDOW',root.destroy)
 poll(); root.mainloop()
