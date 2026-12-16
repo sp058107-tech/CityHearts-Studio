@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -392,7 +392,10 @@ def analyze_photo(automatic=False,generate=False):
   if generate and not finished[0]:
    finished[0]=True; busy=False
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
-   if kind!='ok': status.set('AI 辨識失敗，生成已停止'); return
+   if kind!='ok':
+    status.set('AI 辨識服務不可用')
+    if not messagebox.askyesno('AI 辨識無法連線','請確認 LM Studio Local Server 已啟動（127.0.0.1:1234）。\n是否先略過外觀辨識，繼續 MICA 人臉及貼圖生成？',parent=win): return
+    appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
   start.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
