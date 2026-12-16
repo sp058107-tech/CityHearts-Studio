@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.25'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.32'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -192,6 +192,7 @@ def eye_preview(brows=False, hairstyle=None,preserve_texture=False,full_body=Fal
  script=base/'eye_preview_runtime.py'
  script.write_text("""import bpy, sys, json
 from mathutils import Vector, Matrix, Quaternion
+from mathutils.bvhtree import BVHTree
 params=json.loads(next((a[9:] for a in sys.argv if a.startswith('--params=')),'{}'))
 p=sys.argv[sys.argv.index('--')+1]
 brows='--brows' in sys.argv
@@ -220,10 +221,17 @@ w=hi.x-lo.x; h=hi.z-lo.z
 def mat(name,color):
  m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); return m
 white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',rgb(params['iris_color'][1:]) if params.get('iris_color') else (.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
-for side in (() if '--full-body' in sys.argv else (-1,1)):
+surface_verts=[]; surface_faces=[]
+for o in objs:
+ offset=len(surface_verts); surface_verts.extend(o.matrix_world @ v.co for v in o.data.vertices)
+ surface_faces.extend(tuple(offset+i for i in poly.vertices) for poly in o.data.polygons)
+bvh=BVHTree.FromPolygons(surface_verts,surface_faces)
+for side in (() if '--full-body' in sys.argv or style else (-1,1)):
  name='L' if side<0 else 'R'
  r=w*.075*params.get('eye_size',1)
- pos=Vector((mid.x+side*w*.16,lo.y+r*1.65,mid.z+h*.12))
+ x=mid.x+side*w*.16; z=mid.z+h*.12
+ hit,_,_,_=bvh.ray_cast(Vector((x,lo.y-w,z)),Vector((0,1,0)))
+ pos=Vector((x,(hit.y if hit is not None else lo.y)+r*.88,z))
  bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r,location=pos)
  eye=bpy.context.object; eye.name='Eye_'+name; eye.data.materials.append(white)
  for poly in eye.data.polygons: poly.use_smooth=True
@@ -271,6 +279,8 @@ if style:
    if style=='long':
     drop=max(0,(t-.65)/.35)**2*h*.65*(1-front**4)
     z-=drop
+   wave=math.sin(phi*19+t*4)*w*.009*t
+   x+=wave*math.cos(phi); y+=wave*math.sin(phi)
    verts.append((x,y,z))
  for j in range(rings):
   for k in range(segments):
@@ -286,19 +296,34 @@ if '--full-body' in sys.argv:
  def ell(name,x,y,z,sx,sy,sz,material):
   bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=12,location=(mid.x+x*w,mid.y+y*w,lo.z+z*h))
   o=bpy.context.object; o.name=name; o.scale=(sx*w,sy*w,sz*h); o.data.materials.append(material)
+  if name=='Torso garment': o.scale.x*=float(params.get('chest_cm',34))/34
+  if name=='Hip garment': o.scale.x*=float(params.get('hip_cm',36))/36
+  if name in ('Upper arm','Forearm'): o.scale.x*=float(params.get('arm_ratio',1)); o.scale.y*=float(params.get('arm_ratio',1)); o.location.x*=float(params.get('shoulder_cm',40))/40
   for poly in o.data.polygons: poly.use_smooth=True
- ell('Neck',0,0,-.12,.25,.25,.25,skin)
- ell('Torso garment',0,0,-1.15,1.02,.48,.95,top)
+ ell('Neck',0,0,-.12,.30,.30,.36,skin)
+ ell('Torso garment',0,0,-1.05,.90,.48,1.02,top)
  ell('Hip garment',0,0,-2.05,.85,.48,.48,bottom)
  for side in (-1,1):
   x=side*1.05
-  ell('Upper arm',x,0,-.85,.25,.25,.65,top if params.get('top_style') in ('short_sleeve','long_sleeve') else skin)
-  ell('Forearm',x,0,-1.95,.20,.20,.55,top if params.get('top_style')=='long_sleeve' else skin)
-  ell('Hand',x,0,-2.55,.19,.15,.23,skin)
+  ell('Upper arm',x*.85,0,-.85,.29,.27,.70,top if params.get('top_style') in ('short_sleeve','long_sleeve') else skin)
+  ell('Forearm',x*.85,0,-1.95,.23,.22,.64,top if params.get('top_style')=='long_sleeve' else skin)
+  ell('Hand',x*.85,0,-2.55,.19,.15,.26,skin)
   x=side*.43
   ell('Thigh',x,0,-2.95,.40,.38,.85,bottom)
-  ell('Shin',x,0,-4.45,.27,.26,.75,bottom if params.get('bottom_style')=='pants' else skin)
+  ell('Shin',x,0,-4.40,.30,.28,.82,bottom if params.get('bottom_style')=='pants' else skin)
   ell('Shoe',x,-.22,-5.22,.30,.48,.20,bottom)
+  # Fuse overlapping body primitives by material; retain separate face and hair.
+ for material in (skin,top,bottom):
+  parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
+  if not parts: continue
+  bpy.ops.object.select_all(action='DESELECT')
+  for o in parts: o.select_set(True)
+  bpy.context.view_layer.objects.active=parts[0]
+  bpy.ops.object.join(); o=bpy.context.object
+  bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+  mod=o.modifiers.new('Continuous surface','REMESH'); mod.mode='VOXEL'; mod.voxel_size=.004; bpy.ops.object.modifier_apply(modifier=mod.name)
+  mod=o.modifiers.new('Surface smoothing','SMOOTH'); mod.factor=.65; mod.iterations=5; bpy.ops.object.modifier_apply(modifier=mod.name)
+  for poly in o.data.polygons: poly.use_smooth=True
  if params.get('bottom_style')=='skirt':
   bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
   bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom)
@@ -308,7 +333,7 @@ pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
 lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
 hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
 if '--full-body' in sys.argv:
- factor=1.65/max(hi.z-lo.z,1e-8)
+ factor=float(params.get('height_cm',165))/100/max(hi.z-lo.z,1e-8)
  transform=Matrix.Scale(factor,4) @ Matrix.Translation(Vector((-(lo.x+hi.x)/2,-(lo.y+hi.y)/2,-lo.z)))
  for o in all_objs:
   if o.parent is None: o.matrix_world=transform @ o.matrix_world
@@ -403,6 +428,7 @@ def body_editor():
  ttk.Button(controls,text='恢復預設體型',command=reset).pack(pady=4)
  view.bind('<Configure>',redraw); win.after_idle(redraw)
  def preview_body():
+  appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   if not exe: messagebox.showwarning('提示','請先偵測 Blender',parent=win); return
   script=base/'body_preview_runtime.py'
   script.write_text("""import bpy,sys,json
