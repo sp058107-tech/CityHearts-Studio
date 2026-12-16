@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.23'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.24'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -673,7 +673,7 @@ def analyze_photo(automatic=False,generate=False):
    appearance.clear(); appearance.update(new)
    if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
    if auto: say('AI 已自動套用可見外觀預覽參數')
-   else: messagebox.showinfo('完成','已套用預覽參數，請開啟 3D 髮型預覽。',parent=win)
+   else: status.set('已套用預覽參數，可開啟 3D 髮型預覽')
   except Exception as e: messagebox.showerror('套用失敗',str(e),parent=win)
  apply_btn=ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance,state='disabled'); apply_btn.pack(pady=5)
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
