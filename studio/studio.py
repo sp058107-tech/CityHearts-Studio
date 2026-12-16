@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.18'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.19'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -534,6 +534,36 @@ def analyze_photo(automatic=False,generate=False):
    with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
    resultbox.put(('ok',answer))
   except Exception as e: resultbox.put(('error',str(e)))
+ report_data=[None]
+ def parse_report(raw):
+  import re
+  if True:
+   raw=raw.strip()
+   if raw.startswith('```'): raw=chr(10).join(raw.splitlines()[1:]).rsplit('```',1)[0]
+   # Preserve quoted strings while stripping comments and trailing commas.
+   raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
+   raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
+   parsed=json.loads(raw)
+   if not isinstance(parsed,dict): raise ValueError('辨識結果必須為 JSON 物件')
+   data=parsed.get('appearance',{})
+   if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
+   return data
+ def show_report(data):
+  import re
+  names={'hair_style':'髮型','hair_color':'髮色','hair_length':'髮長','hair_amount':'髮量','face_shape':'臉型','eye_shape_size':'眼睛外觀','iris_color':'虹膜顏色','brow_color':'眉毛顏色','skin_color':'膚色','body_proportion':'身形','top_color':'上衣顏色','bottom_color':'下身服裝顏色','top_style':'上衣款式','bottom_style':'下身款式','eye_size':'眼睛相對倍率','accessories':'配件'}
+  words={'long':'長髮','short':'短髮','medium':'中等','full':'豐厚','round':'圓形','large':'較大','slender':'纖細','unknown':'無法確認','visible':'可見','yes':'是','no':'否','long_sleeve':'長袖','short_sleeve':'短袖','sleeveless':'無袖','pants':'長褲','shorts':'短褲','skirt':'裙裝','headpiece':'頭飾'}
+  output.delete('1.0','end')
+  try:
+   im=Image.open(source_photo); im.thumbnail((180,180)); output.report_photo=ImageTk.PhotoImage(im); output.image_create('end',image=output.report_photo); output.insert('end',chr(10))
+  except Exception: pass
+  output.insert('end','AI 人物外觀分析'+chr(10)+'以下為照片可見特徵的估計，非實際身體測量。'+chr(10)*2)
+  for key,label in names.items():
+   value=data.get(key)
+   if isinstance(value,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',value):
+    tag='color_'+key; output.tag_configure(tag,background=value,foreground=value); output.insert('end',label+'：'); output.insert('end','    ',tag); output.insert('end',chr(10))
+   else:
+    display=words.get(value,'無法確認') if isinstance(value,str) else str(value) if type(value) in (int,float) else '無法確認'
+    output.insert('end',label+'：'+display+chr(10))
  def check_result():
   global busy,auto_preview_pending
   if not win.winfo_exists(): return
@@ -550,7 +580,10 @@ def analyze_photo(automatic=False,generate=False):
    output.delete('1.0','end'); output.insert('end',val)
    win.after(200,check_result); return
   active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
-  output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
+  if kind=='ok':
+   try: report_data[0]=parse_report(val); show_report(report_data[0])
+   except Exception: kind='error'; val='辨識結果格式不完整，請重新辨識'; progress_text.set('辨識失敗'); progress_bar.configure(value=0)
+  if kind!='ok': output.delete('1.0','end'); output.insert('end', '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
   if kind=='ok' and automatic and photo==source_photo: apply_appearance(True)
   if generate and not finished[0]:
@@ -562,6 +595,7 @@ def analyze_photo(automatic=False,generate=False):
     appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
+  report_data[0]=None
   active[0]=True; started[0]=time.monotonic(); percent[0]=None; phase[0]='正在辨識'; progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
   start.configure(state='disabled'); apply_btn.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
@@ -572,15 +606,8 @@ def analyze_photo(automatic=False,generate=False):
   import re
   if photo!=source_photo: messagebox.showwarning('提示','照片已變更，請重新辨識',parent=win); return
   try:
-   raw=output.get('1.0','end-1c').strip()
-   if raw.startswith('```'): raw=chr(10).join(raw.splitlines()[1:]).rsplit('```',1)[0]
-   # Preserve quoted strings while stripping comments and trailing commas.
-   raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
-   raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
-   parsed=json.loads(raw)
-   if not isinstance(parsed,dict): raise ValueError('辨識結果必須為 JSON 物件')
-   data=parsed.get('appearance',{})
-   if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
+   data=report_data[0]
+   if not isinstance(data,dict): raise ValueError('尚無有效辨識結果')
    new={}
    if data.get('hair_style') in ('short','long'): new['hair_style']=data['hair_style']
    for key in ('hair_color','skin_color','iris_color','brow_color','top_color','bottom_color'):
@@ -591,7 +618,7 @@ def analyze_photo(automatic=False,generate=False):
    size=data.get('eye_size')
    if type(size) in (int,float) and .85<=size<=1.15: new['eye_size']=size
    if not new: raise ValueError('沒有可套用的可見外觀參數')
-   if not auto and not messagebox.askyesno('確認套用',json.dumps(new,ensure_ascii=False,indent=2)+'\\n膚色會在髮型預覽中暫時取代照片材質，原模型不會修改。',parent=win): return
+   if not auto and not messagebox.askyesno('確認套用','套用報告中可用的外觀參數。\n膚色' + '會在髮型預覽中暫時取代照片材質，原模型不會修改。',parent=win): return
    appearance.clear(); appearance.update(new)
    if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
    if auto: say('AI 已自動套用可見外觀預覽參數')
