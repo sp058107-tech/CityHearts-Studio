@@ -2,7 +2,7 @@ import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, su
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.19.1'
+VERSION='0.19.2'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
 def secure_open(url,timeout):
@@ -94,10 +94,15 @@ def show(root,base,is_busy):
   try: u=source()
   except Exception as e: messagebox.showerror('更新失敗',str(e)); return
   progress=tk.Toplevel(w); progress.title('自動更新'); progress.geometry('420x140'); progress.transient(w); progress.grab_set()
-  progress.protocol('WM_DELETE_WINDOW',lambda:None)
+  cancel=threading.Event()
+  def close_progress():
+   cancel.set(); progress.destroy()
+  progress.protocol('WM_DELETE_WINDOW',close_progress)
+  progress.bind('<Escape>',lambda e:close_progress())
   label=ttk.Label(progress,text='檢查版本…'); label.pack(pady=12)
   bar=ttk.Progressbar(progress,maximum=100,mode='indeterminate'); bar.pack(fill='x',padx=20,pady=8); bar.start(12)
   q=queue.Queue()
+  ttk.Button(progress,text='取消下載',command=close_progress).pack(pady=3)
   def worker():
    try:
     if not u.startswith('https://'): raise ValueError('更新來源必須為 HTTPS')
@@ -108,6 +113,7 @@ def show(root,base,is_busy):
     with secure_open(m['url'],30) as response:
      total=int(response.headers.get('Content-Length') or 0); data=bytearray()
      while True:
+      if cancel.is_set(): return
       chunk=response.read(65536)
       if not chunk: break
       data.extend(chunk)
@@ -117,21 +123,25 @@ def show(root,base,is_busy):
     q.put(('ready',bytes(data)))
    except Exception as e: q.put(('error',str(e)))
   def poll():
+   if cancel.is_set() or not progress.winfo_exists(): return
    try:
     while True:
      kind,value=q.get_nowait()
      if kind=='stage': label.configure(text=value)
      elif kind=='percent': bar.stop(); bar.configure(mode='determinate',value=value)
      elif kind=='ready':
+      progress.protocol('WM_DELETE_WINDOW',lambda:None); progress.unbind('<Escape>');
+      for child in progress.winfo_children():
+       if isinstance(child,ttk.Button): child.configure(state='disabled')
       bar.stop(); bar.configure(mode='determinate',value=96); label.configure(text='驗證及安裝，完成後自動重啟…'); progress.update_idletasks()
       try:
        with tempfile.TemporaryDirectory() as d:
         p=Path(d)/'update.zip'; p.write_bytes(value); apply(p,trusted_online=True)
       except Exception as e:
-       progress.destroy(); w.grab_set(); messagebox.showerror('更新失敗',str(e),parent=w)
+       progress.destroy(); messagebox.showerror('更新失敗',str(e),parent=w)
       return
      else:
-      bar.stop(); progress.destroy(); w.grab_set()
+      bar.stop(); progress.destroy()
       if kind=='latest': messagebox.showinfo('更新','目前已是最新版本',parent=w)
       else: messagebox.showerror('更新失敗',value,parent=w)
       return
@@ -147,7 +157,10 @@ def show(root,base,is_busy):
    for p in items: clean_backup(base,p.name)
    messagebox.showinfo('完成','已移除舊版程式備份')
   except Exception as e: messagebox.showerror('清理失敗',str(e))
- w=tk.Toplevel(root); w.title('City Hearts 更新中心'); w.geometry('460x310'); w.transient(root); w.grab_set()
+ w=tk.Toplevel(root); w.title('City Hearts 更新中心'); w.geometry('460x350'); w.transient(root)
+ w.protocol('WM_DELETE_WINDOW',w.destroy)
+ w.bind('<Escape>',lambda e:w.destroy())
  ttk.Label(w,text='目前版本 '+VERSION).pack(pady=12)
  for t,f in [('設定線上更新來源',configure),('檢查線上更新',online),('匯入新版 ZIP 更新',local),('移除舊版程式備份',cleanup)]: ttk.Button(w,text=t,command=f).pack(fill='x',padx=25,pady=5)
  ttk.Label(w,text='更新僅替換程式檔案，保留 projects 資料夾。').pack(pady=8)
+ ttk.Button(w,text='關閉更新中心',command=w.destroy).pack(pady=4)
