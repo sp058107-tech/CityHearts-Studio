@@ -1,0 +1,105 @@
+import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, simpledialog
+VERSION='0.9.1'
+DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
+FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
+def ver(s):
+ if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?',s): raise ValueError('版本格式錯誤')
+ return tuple((list(map(int,s.split('.')))+[0,0])[:3])
+def install(base, archive):
+ with zipfile.ZipFile(archive) as z:
+  entries={}
+  for i in z.infolist():
+   if i.is_dir(): continue
+   p=Path(i.filename)
+   if p.name not in FILES or len(p.parts)>2 or '..' in p.parts or p.is_absolute() or '\\' in i.filename or ':' in i.filename: raise ValueError('不支援的更新檔案：'+i.filename)
+   if p.name in entries or i.file_size>20_000_000: raise ValueError('更新包格式錯誤')
+   entries[p.name]=i
+  if not FILES.issubset(entries): raise ValueError('更新包缺少必要檔案')
+  data={n:z.read(i) for n,i in entries.items()}
+  new=json.loads(data['version.json'])['version']
+  current=json.loads((base/'version.json').read_text())['version']
+  if ver(new)<=ver(current): raise ValueError('更新版本必須比目前版本新')
+  for n in ('studio.py','texture.py','updater.py'): compile(data[n],n,'exec')
+  backup=base/'update_backups'/current; backup.mkdir(parents=True,exist_ok=False)
+  for n in FILES:
+   if (base/n).exists(): shutil.copy2(base/n,backup/n)
+  try:
+   for n,b in data.items():
+    tmp=base/(n+'.update'); tmp.write_bytes(b); os.replace(tmp,base/n)
+  except Exception:
+   for n in FILES:
+    if (backup/n).exists(): shutil.copy2(backup/n,base/n)
+   raise
+ return new
+
+def old_backups(base):
+ root=base/'update_backups'
+ if root.is_symlink() or not root.is_dir() or getattr(root.stat(),'st_file_attributes',0)&1024: return []
+ result=[]
+ for p in root.iterdir():
+  if p.is_symlink() or not p.is_dir() or getattr(p.stat(),'st_file_attributes',0)&1024: continue
+  try:
+   if ver(p.name)>=ver(VERSION): continue
+   entries=list(p.iterdir())
+   if not entries or any(x.name not in FILES or not x.is_file() or x.is_symlink() or getattr(x.stat(),'st_file_attributes',0)&1024 for x in entries): continue
+   if json.loads((p/'version.json').read_text())['version']!=p.name: continue
+   result.append(p)
+  except (ValueError,OSError,KeyError): continue
+ return sorted(result,key=lambda p:ver(p.name))
+
+def clean_backup(base, name):
+ matches=[p for p in old_backups(base) if p.name==name]
+ if not matches: raise ValueError('不是可安全移除的舊版備份')
+ p=matches[0]
+ for f in p.iterdir(): f.unlink()
+ p.rmdir()
+
+def show(root,base,is_busy):
+ if is_busy(): messagebox.showwarning('更新','請等待生成完成'); return
+ cfg=base/'update_source.json'
+ def source(): return json.loads(cfg.read_text())['url'] if cfg.exists() else DEFAULT_SOURCE
+ def configure():
+  u=simpledialog.askstring('更新來源','輸入可信任的 HTTPS 版本資訊 JSON 網址',initialvalue=source(),parent=root)
+  if u:
+   if not u.startswith('https://'): messagebox.showerror('錯誤','必須使用 HTTPS'); return
+   cfg.write_text(json.dumps({'url':u}),encoding='utf-8')
+ def apply(p):
+  if is_busy(): raise ValueError('生成中，不能更新')
+  if not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新後將關閉工作室，請重新開啟 Start.bat。繼續？'): return
+  new=install(base,p); messagebox.showinfo('更新完成','已更新至 '+new+'，請重新開啟 Start.bat。'); root.destroy()
+ def local():
+  p=filedialog.askopenfilename(filetypes=[('更新 ZIP','*.zip')]);
+  if p:
+   try: apply(p)
+   except Exception as e: messagebox.showerror('更新失敗',str(e))
+ def online():
+  try:
+   u=source()
+   if not u: messagebox.showinfo('尚未設定','請先設定更新來源網址'); return
+   with urllib.request.urlopen(u,timeout=15) as r: m=json.loads(r.read(100000))
+   if ver(m['version'])<=ver(VERSION): messagebox.showinfo('更新','目前已是最新版本'); return
+   if not m['url'].startswith('https://'): raise ValueError('下載網址必須為 HTTPS')
+   if not messagebox.askyesno('發現新版',m['version']+'\n'+str(m.get('notes',''))+'\n下載？'): return
+   with tempfile.TemporaryDirectory() as d:
+    p=Path(d)/'update.zip'
+    with urllib.request.urlopen(m['url'],timeout=30) as r: b=r.read(50_000_001)
+    if len(b)>50_000_000 or hashlib.sha256(b).hexdigest()!=m['sha256'].lower(): raise ValueError('更新檔大小或 SHA256 驗證失敗')
+    p.write_bytes(b); apply(p)
+  except Exception as e: messagebox.showerror('線上更新失敗',str(e))
+ def cleanup():
+  if is_busy(): return
+  items=old_backups(base)
+  if not items: messagebox.showinfo('移除舊版','沒有可安全移除的舊版程式備份'); return
+  names=', '.join(p.name for p in items)
+  if not messagebox.askyesno('移除舊版','永久移除以下程式備份：'+names+'\n將無法使用這些備份回復版本。\n人物、照片及設定不會移除。確定？'): return
+  try:
+   for p in items: clean_backup(base,p.name)
+   messagebox.showinfo('完成','已移除舊版程式備份')
+  except Exception as e: messagebox.showerror('清理失敗',str(e))
+ w=tk.Toplevel(root); w.title('City Hearts 更新中心'); w.geometry('460x310'); w.transient(root); w.grab_set()
+ ttk.Label(w,text='目前版本 '+VERSION).pack(pady=12)
+ for t,f in [('設定線上更新來源',configure),('檢查線上更新',online),('匯入新版 ZIP 更新',local),('移除舊版程式備份',cleanup)]: ttk.Button(w,text=t,command=f).pack(fill='x',padx=25,pady=5)
+ ttk.Label(w,text='更新僅替換程式檔案，保留 projects 資料夾。').pack(pady=8)

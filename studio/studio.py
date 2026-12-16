@@ -1,0 +1,191 @@
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from pathlib import Path
+import subprocess, threading, queue, shutil, sys, os, time, json, webbrowser, socket
+import numpy as np
+from PIL import Image, ImageTk, ImageDraw, ImageOps
+from texture import bake
+colors=None; textured=None; jobphoto=None; detector=None
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.9'); root.geometry('1200x780'); root.minsize(900,650)
+base=Path(__file__).resolve().parent
+mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
+bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
+panes=ttk.Panedwindow(root,orient='horizontal'); panes.pack(fill='both',expand=True,padx=8); left=ttk.Frame(panes,padding=8); right=ttk.Frame(panes,padding=8); panes.add(left,weight=1); panes.add(right,weight=3)
+ttk.Label(left,text='原始參考照片（獨立保存）').pack(); preview=ttk.Label(left,text='尚未匯入照片'); preview.pack(pady=8)
+status=tk.StringVar(value='等待操作'); ttk.Label(right,textvariable=status).pack(fill='x'); canvas=tk.Canvas(right,bg='#202733',highlightthickness=0); canvas.pack(fill='both',expand=True); ttk.Label(right,text='拖曳旋轉｜滾輪縮放｜灰模／照片投影材質預覽（實驗版）').pack()
+log=tk.Text(root,height=9,wrap='word'); log.pack(fill='x',padx=8,pady=8)
+def say(s): log.insert('end',str(s)+'\n'); log.see('end')
+def choose():
+ global photo
+ p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')]);
+ if not p:return
+ try:
+  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); say('照片：'+p)
+ except Exception as e: messagebox.showerror('照片錯誤',str(e))
+def readobj(p):
+ v=[]; f=[]; uv=0
+ for line in p.read_text(encoding='utf-8',errors='replace').splitlines():
+  s=line.split()
+  if not s:continue
+  if s[0]=='v':v.append(list(map(float,s[1:4])))
+  elif s[0]=='vt':uv+=1
+  elif s[0]=='f':
+   ids=[int(x.split('/')[0]) for x in s[1:]]; ids=[x-1 if x>0 else len(v)+x for x in ids]; f.extend([[ids[0],ids[i],ids[i+1]] for i in range(1,len(ids)-1)])
+ return np.array(v),np.array(f,dtype=int),uv
+def load(p):
+ global mesh,vertices,faces,yaw,pitch,zoom,colors,textured,cached_colors
+ try:
+  v,f,uv=readobj(p); assert len(v) and len(f) and np.isfinite(v).all() and f.min()>=0 and f.max()<len(v)
+  colors=None; cached_colors=None; textured=None; mesh=p; vertices=(v-(v.max(0)+v.min(0))/2)/max(np.ptp(v,axis=0)); faces=f; yaw=pitch=0.; zoom=1.; status.set(f'頂點 {len(v)}｜三角面 {len(f)}｜UV {uv}'); draw(); say('已載入 '+str(p))
+ except Exception as e: messagebox.showerror('模型錯誤',str(e))
+pending=None; moving=False; cached_colors=None
+def schedule(*_):
+ global pending
+ if pending is None: pending=root.after(33,frame)
+def frame():
+ global pending
+ pending=None; draw()
+def release(e):
+ global moving,drag
+ moving=False; drag=None; schedule()
+def draw(*_):
+ if vertices is None:return
+ w=max(canvas.winfo_width(),2); h=max(canvas.winfo_height(),2); c,s=np.cos(yaw),np.sin(yaw); a,b=np.cos(pitch),np.sin(pitch); v=vertices@np.array([[c,0,s],[0,1,0],[-s,0,c]])@np.array([[1,0,0],[0,a,-b],[0,b,a]]); scale=min(w,h)*.85*zoom; xy=v[:,:2]*[scale,-scale]+[w/2,h/2]; tri=v[faces]; n=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]); n/=np.maximum(np.linalg.norm(n,axis=1)[:,None],1e-9); light=np.clip(np.abs(n@np.array([.3,.4,.86])),0,1); im=Image.new('RGB',(w,h),'#202733'); d=ImageDraw.Draw(im)
+ order=np.argsort(tri[:,:,2].mean(1))
+ shades=(65+145*light).astype(np.uint8)
+ cols=np.stack([shades,shades,np.minimum(shades.astype(int)+8,255)],axis=1) if colors is None else np.clip(colors*(.65+.35*light[:,None]),0,255).astype(np.uint8)
+ polys=xy[faces[order]].astype(int).reshape(-1,6).tolist(); palette=cols[order].tolist()
+ for poly,col in zip(polys,palette): d.polygon(poly,fill=tuple(col))
+ canvas.image=ImageTk.PhotoImage(im); canvas.delete('all'); canvas.create_image(0,0,anchor='nw',image=canvas.image)
+def down(e):
+ global drag,moving; drag=(e.x,e.y); moving=True
+def motion(e):
+ global drag,yaw,pitch
+ if drag: yaw+=(e.x-drag[0])*.012; pitch+=(e.y-drag[1])*.012; drag=(e.x,e.y); schedule()
+def wheel(e):
+ global zoom; zoom=max(.25,min(5,zoom*(1.12 if e.delta>0 else .89))); schedule()
+canvas.bind('<Configure>',schedule); canvas.bind('<ButtonRelease-1>',release); canvas.bind('<Button-1>',down); canvas.bind('<B1-Motion>',motion); canvas.bind('<MouseWheel>',wheel)
+def run():
+ global busy,jobphoto
+ if busy:return
+ if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
+ m=Path(mica.get());
+ if not (m/'demo.py').is_file():messagebox.showerror('錯誤','找不到 MICA demo.py');return
+ busy=True; status.set('正在生成人臉，請稍候'); job=base/'projects'/time.strftime('%Y%m%d_%H%M%S'); src=job/'input'; out=job/'output'; src.mkdir(parents=True,exist_ok=True); out.mkdir(); ImageOps.exif_transpose(Image.open(photo)).convert('RGB').save(src/'face.jpg'); jobphoto=src/'face.jpg'
+ def worker():
+  try:
+   env=os.environ.copy(); env['PYTHONUNBUFFERED']='1'; p=subprocess.Popen([sys.executable,'-u','demo.py','-i',str(src),'-o',str(out)],cwd=m,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));
+   for line in p.stdout:events.put(('log',line.rstrip()))
+   code=p.wait(); found=list(out.rglob('mesh.obj')); events.put(('done',str(found[0]) if code==0 and found else ''))
+  except Exception as e:events.put(('log',str(e)));events.put(('done',''))
+ threading.Thread(target=worker,daemon=True).start()
+def poll():
+ global busy
+ while not events.empty():
+  kind,val=events.get()
+  if kind=='log':say(val)
+  elif kind=='texture':
+   global colors,textured,cached_colors
+   busy=False; textured,colors,err=val; cached_colors=colors; status.set('柔邊臉部貼圖完成（實驗版）'); say(f'對齊誤差 {err:.1f} px；已輸出 {textured}'); draw()
+  elif kind=='texture_error':
+   busy=False; status.set('貼圖失敗'); say(val)
+  else:
+   busy=False
+   if val:load(Path(val)); texture_run()
+   else:status.set('生成失敗，請查看下方紀錄')
+ root.after(100,poll)
+def texture_run():
+ global busy
+ if busy or mesh is None:return
+ ref=mesh.parent.parent.parent/'input'/'face.jpg'
+ if not ref.exists(): ref=photo
+ if ref is None: messagebox.showwarning('提示','請匯入與模型相同的照片'); return
+ busy=True; status.set('正在定位五官及生成投影貼圖'); m=mesh
+ def worker():
+  global detector
+  try:
+   if detector is None:
+    from insightface.app import FaceAnalysis
+    detector=FaceAnalysis(name='antelopev2',providers=['CPUExecutionProvider'],allowed_modules=['detection','landmark_3d_68']); detector.prepare(ctx_id=-1,det_size=(640,640))
+   v,f,_=readobj(m); events.put(('texture',bake(m,ref,v,f,detector)))
+  except Exception as e: events.put(('texture_error',str(e)))
+ threading.Thread(target=worker,daemon=True).start()
+def toggle():
+ global colors,cached_colors
+ if colors is not None: cached_colors=colors; colors=None; draw()
+ elif cached_colors is not None: colors=cached_colors; draw()
+ else: texture_run()
+def export_texture():
+ if not textured: messagebox.showinfo('提示','請先生成貼圖'); return
+ p=filedialog.askdirectory(title='選擇貼圖模型匯出資料夾')
+ if p:
+  dest=Path(p)/('CityHearts_face_'+time.strftime('%Y%m%d_%H%M%S')); shutil.copytree(textured.parent,dest); say('已匯出 '+str(dest))
+def check():
+ try:
+  p=Path(mica.get())/'data/FLAME2020/head_template.obj'; v,f,u=readobj(p); say(f'FLAME：頂點 {len(v)}，三角面 {len(f)}，UV {u}')
+  if mesh:
+   vv,ff,uu=readobj(mesh); say('面索引完全一致：'+str(np.array_equal(f,ff))+'（不等同於已驗證 UV 相容）')
+ except Exception as e:say(e)
+def export():
+ if not mesh:return
+ p=filedialog.asksaveasfilename(defaultextension='.obj',filetypes=[('OBJ','*.obj')]);
+ if p:shutil.copyfile(mesh,p);say('已匯出 '+p)
+def openmesh():
+ p=filedialog.askopenfilename(filetypes=[('OBJ','*.obj')]);
+ if p:load(Path(p))
+for label,fn in [('匯入人物照片',choose),('AI 自動生成 3D 人臉',run),('生成／重做照片貼圖',texture_run),('切換灰模／貼圖',toggle),('匯出貼圖模型',export_texture),('開啟既有 OBJ',openmesh),('檢查 FLAME 拓撲與 UV',check),('匯出 OBJ',export),('開啟模型資料夾',lambda: os.startfile(str(mesh.parent)) if mesh else None)]:ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
+def detect():
+ home=Path.home(); candidates=[Path(mica.get()),home/'Downloads/MICA',home/'Desktop/MICA',home/'Documents/MICA',base.parent/'MICA']
+ for folder in [home/'Downloads',home/'Desktop',home/'Documents']:
+  if folder.is_dir(): candidates.extend(folder.glob('*/MICA')); candidates.extend(folder.glob('MICA*'))
+ for p in candidates:
+  if (p/'demo.py').is_file() and (p/'data/FLAME2020').is_dir(): mica.set(str(p)); say('MICA 已找到：'+str(p)); break
+ else: say('未找到 MICA，請按瀏覽選擇資料夾')
+ say('Python：'+sys.executable)
+ for name,paths in [('Blender',[Path(x)/'Blender Foundation' for x in [os.environ.get('ProgramFiles','C:/Program Files')]]),('Unity',[Path(os.environ.get('ProgramFiles','C:/Program Files'))/'Unity/Hub/Editor'])]:
+  exe='blender.exe' if name=='Blender' else 'Unity.exe'; found=next((q for p in paths if p.exists() for q in p.glob('*/'+exe)),None)
+  if name=='Unity' and not found: found=next((q for p in paths if p.exists() for q in p.glob('*/Editor/Unity.exe')),None)
+  if found: say(name+' 已找到：'+str(found)); tools[name]=found
+  else: say(name+' 未在標準位置找到')
+ for name,port in [('Hunyuan3D',8080),('LM Studio',1234)]:
+  try:
+   with socket.create_connection(('127.0.0.1',port),timeout=.2): say(name+'：本機連接埠 '+str(port)+' 有回應（未驗證服務身分）')
+  except OSError: say(name+'：本機服務未啟動或使用其他連接埠')
+def launch(name):
+ p=tools.get(name)
+ if not p:
+  f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
+ if p: tools[name]=p; subprocess.Popen([str(p)])
+def gpu_preview():
+ if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
+ exe=tools.get('Blender')
+ if not exe:
+  messagebox.showwarning('提示','請先偵測 Blender'); return
+ model=textured if textured and colors is not None else mesh
+ script=base/'gpu_preview_runtime.py'
+ script.write_text("""import bpy, sys
+from mathutils import Vector, Quaternion
+p=sys.argv[sys.argv.index('--')+1]
+bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
+bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
+objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
+for o in objs:
+ for poly in o.data.polygons: poly.use_smooth=True
+pts=[o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+if pts:
+ center=sum(pts,Vector())/len(pts); extent=max((p-center).length for p in pts)
+ for screen in bpy.data.screens:
+  for area in screen.areas:
+   if area.type=='VIEW_3D':
+    sp=area.spaces.active; sp.shading.type='SOLID'; sp.shading.color_type='TEXTURE'; sp.shading.light='STUDIO'; sp.overlay.show_overlays=False
+    sp.region_3d.view_location=center; sp.region_3d.view_distance=max(extent*3,0.001); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
+""",encoding='utf-8')
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
+ say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
+tools={}
+ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",padx=5)
+for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('開啟混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('開啟 LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]: ttk.Button(left,text=label,command=fn).pack(fill='x',pady=2)
+from updater import show as show_update
+ttk.Button(bar,text="更新中心",command=lambda:show_update(root,base,lambda:busy)).pack(side="right",padx=5)
+root.after(100,detect)
+poll(); root.mainloop()
