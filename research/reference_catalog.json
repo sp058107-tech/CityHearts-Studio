@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "default": "reference_only",
+    "training": "explicit rights review required",
+    "identity": "no automatic identity cloning",
+    "record_fields": [
+      "source_url",
+      "asset_url",
+      "creator",
+      "license",
+      "license_url",
+      "review_status",
+      "permitted_use"
+    ]
+  },
+  "sources": [
+    {
+      "name": "Wikimedia Commons",
+      "url": "https://commons.wikimedia.org/",
+      "license": "per asset"
+    },
+    {
+      "name": "Openverse",
+      "url": "https://openverse.org/",
+      "license": "per asset"
+    },
+    {
+      "name": "Poly Haven",
+      "url": "https://polyhaven.com/",
+      "license": "CC0 assets; API terms separate"
+    },
+    {
+      "name": "ambientCG",
+      "url": "https://ambientcg.com/",
+      "license": "verify asset license"
+    }
+  ],
+  "categories": [
+    {
+      "name": "醫療",
+      "queries": [
+        "doctor",
+        "nurse",
+        "hospital ward",
+        "medical laboratory"
+      ]
+    },
+    {
+      "name": "機電維修",
+      "queries": [
+        "electrician",
+        "maintenance technician",
+        "electrical control panel",
+        "mechanical workshop"
+      ]
+    },
+    {
+      "name": "餐飲",
+      "queries": [
+        "chef",
+        "waiter",
+        "restaurant kitchen",
+        "traditional Chinese inn"
+      ]
+    },
+    {
+      "name": "辦公",
+      "queries": [
+        "office worker",
+        "receptionist",
+        "meeting room",
+        "office desk"
+      ]
+    },
+    {
+      "name": "工業",
+      "queries": [
+        "factory worker",
+        "welder",
+        "warehouse",
+        "factory interior"
+      ]
+    },
+    {
+      "name": "教育",
+      "queries": [
+        "teacher",
+        "classroom",
+        "library"
+      ]
+    },
+    {
+      "name": "直播",
+      "queries": [
+        "gaming streamer setup",
+        "live streaming studio",
+        "microphone",
+        "ring light",
+        "virtual streamer"
+      ]
+    },
+    {
+      "name": "網紅風格",
+      "queries": [
+        "fashion photography",
+        "beauty tutorial setup",
+        "travel vlog",
+        "fitness studio"
+      ]
+    },
+    {
+      "name": "古風",
+      "queries": [
+        "traditional Chinese clothing",
+        "Chinese courtyard",
+        "traditional inn interior"
+      ]
+    },
+    {
+      "name": "生活",
+      "queries": [
+        "living room",
+        "bedroom",
+        "street market",
+        "gym"
+      ]
+    }
+  ]
+}
