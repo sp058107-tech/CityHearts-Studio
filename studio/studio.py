@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.22'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.23'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -438,7 +438,7 @@ def analyze_photo(automatic=False,generate=False):
  previous=getattr(root,'vision_window',None)
  if previous is not None and previous.winfo_exists():
   if getattr(previous,'vision_active',False):
-   previous.lift(); previous.focus_set(); return
+   previous.deiconify(); previous.lift(); previous.focus_set(); return
   previous.destroy()
  win=tk.Toplevel(root); root.vision_window=win; win.vision_active=False
  win.title('AI 照片辨識'); win.geometry('650x680'); win.minsize(480,420)
@@ -472,6 +472,21 @@ def analyze_photo(automatic=False,generate=False):
   if generate and not finished[0]: busy=False; status.set('已取消生成')
   win.destroy()
  finished=[False]; win.protocol('WM_DELETE_WINDOW',close)
+ def escape_report(event=None):
+  if win.vision_active:
+   win.withdraw()
+   root.focus_set()
+   status.set('辨識視窗已隱藏，背景繼續執行')
+  else:
+   win.destroy()
+  return 'break'
+ win.bind('<Escape>',escape_report)
+ ttk.Label(win,text='ESC：關閉報告（辨識中則隱藏，不中斷）').pack(side='bottom',pady=3)
+ def escape_from_main(event=None):
+  report=getattr(root,'vision_window',None)
+  if report is win and win.winfo_exists():
+   return escape_report(event)
+ root.bind('<Escape>',escape_from_main)
  def worker(p):
   try:
    import urllib.request,base64,io
