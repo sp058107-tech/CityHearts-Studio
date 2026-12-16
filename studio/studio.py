@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.12.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.13'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -257,7 +257,56 @@ if pts:
 """,encoding='utf-8')
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
+def body_editor():
+ exe=tools.get('Blender')
+ if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
+ win=tk.Toplevel(root); win.title('人物體型原型'); win.geometry('420x520')
+ specs=[('身高 cm',140,200,165),('肩寬 cm',30,55,40),('胸部寬度 cm',24,48,34),('腰部寬度 cm',20,45,28),('臀部寬度 cm',26,50,36),('手臂粗細倍率',.65,1.5,1),('腿部長度比例',.40,.55,.47)]
+ vals=[]
+ for label,lo,hi,default in specs:
+  v=tk.DoubleVar(value=default); vals.append(v)
+  row=ttk.Frame(win); row.pack(fill='x',padx=12,pady=5)
+  ttk.Label(row,text=label).pack(side='left')
+  out=ttk.Label(row,text=f'{default:.2f}'); out.pack(side='right')
+  ttk.Scale(win,from_=lo,to=hi,variable=v,command=lambda x,o=out:o.configure(text=f'{float(x):.2f}')).pack(fill='x',padx=12)
+ def preview_body():
+  script=base/'body_preview_runtime.py'
+  script.write_text("""import bpy,sys,json
+from mathutils import Vector
+h,shoulder,chest,waist,hip,arm,leg=json.loads(sys.argv[sys.argv.index('--')+1])
+h/=100; shoulder/=100; chest/=100; waist/=100; hip/=100
+bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
+def ell(name,loc,scale):
+ bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=12,location=loc)
+ o=bpy.context.object; o.name=name; o.scale=scale
+ for p in o.data.polygons:p.use_smooth=True
+def limb(name,a,b,r):
+ a,b=Vector(a),Vector(b); d=b-a
+ bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=12,location=(a+b)/2)
+ o=bpy.context.object; o.name=name; o.scale=(r,r,d.length*.56); o.rotation_euler=d.to_track_quat('Z','Y').to_euler()
+ for p in o.data.polygons:p.use_smooth=True
+pelvis=h*leg; neck=h*.85; sh=h*.80
+ell('Head',(0,0,h*.935),(h*.058,h*.071,h*.065))
+ell('Neck',(0,0,h*.85),(h*.033,h*.035,h*.055))
+ell('Chest',(0,0,(sh+pelvis)/2+h*.06),(chest/2,h*.085,(sh-pelvis)*.38))
+ell('Waist',(0,0,pelvis+h*.10),(waist/2,h*.065,h*.09))
+ell('Pelvis',(0,0,pelvis),(hip/2,h*.085,h*.09))
+for sign in (-1,1):
+ x=sign*shoulder/2; elbow=(x+sign*h*.035,0,h*.60); wrist=(x+sign*h*.055,0,h*.44)
+ limb('UpperArm',(x,0,sh),elbow,h*.032*arm); limb('Forearm',elbow,wrist,h*.025*arm)
+ ell('Hand',(wrist[0],0,h*.415),(h*.023*arm,h*.018*arm,h*.04))
+ x=sign*hip*.25; knee=(x,0,pelvis*.52); ankle=(x,0,h*.045)
+ limb('Thigh',(x,0,pelvis),knee,h*.052); limb('Shin',knee,ankle,h*.034)
+ ell('Foot',(x,-h*.035,h*.025),(h*.035,h*.065,h*.025))
+for screen in bpy.data.screens:
+ for area in screen.areas:
+  if area.type=='VIEW_3D':
+   area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
+""",encoding='utf-8')
+  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
+ ttk.Button(win,text='Blender 體型預覽',command=preview_body).pack(pady=12)
 tools={}
+ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
 ttk.Combobox(left,textvariable=hair_style,values=['短髮','長髮'],state='readonly').pack(fill='x',pady=2)
 ttk.Button(left,text='3D 髮型預覽',command=lambda:eye_preview(True,'short' if hair_style.get()=='短髮' else 'long')).pack(fill='x',pady=2)
