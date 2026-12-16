@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.16.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.0'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -534,6 +534,52 @@ def image_workflow():
   win.after(300,poll_result)
  btn=ttk.Button(win,text='提交 AI 圖像生成',command=submit); btn.pack(pady=5)
  ttk.Button(win,text='開啟 ComfyUI',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=5)
+CH_PROVIDERS=(
+ ('CH-Brain','LM Studio',1234,'/v1/models','對話 / 推理 / 視覺'),
+ ('CH-Brain','Ollama',11434,'/v1/models','對話 / 推理 / 視覺'),
+ ('CH-Brain','llama.cpp',8081,'/v1/models','對話 / 推理'),
+ ('CH-Brain','LocalAI',8080,'/v1/models','相容模型服務'),
+ ('CH-Image','ComfyUI',8188,'/system_stats','圖像 / 相容工作流程'),
+)
+def core_center():
+ import threading,queue,urllib.request
+ win=tk.Toplevel(root); win.title('CH-Core AI 核心管理'); win.geometry('790x480')
+ ttk.Label(win,text='CH-Core — 本機服務登錄與資源偵測').pack(pady=8)
+ tree=ttk.Treeview(win,columns=('module','engine','capability','status'),show='headings',height=8)
+ for key,label,width in [('module','模組',120),('engine','引擎',140),('capability','能力（依模型）',280),('status','服務狀態',190)]:
+  tree.heading(key,text=label); tree.column(key,width=width)
+ for i,(module,name,port,path,capability) in enumerate(CH_PROVIDERS): tree.insert('','end',iid=str(i),values=(module,name,capability,'尚未偵測'))
+ tree.pack(fill='both',expand=True,padx=10)
+ resource=tk.StringVar(value='GPU 資源尚未偵測'); ttk.Label(win,textvariable=resource,wraplength=740).pack(pady=8)
+ q=queue.Queue()
+ def scan():
+  btn.configure(state='disabled')
+  def worker():
+   for i,(module,name,port,path,capability) in enumerate(CH_PROVIDERS):
+    try:
+     with urllib.request.urlopen('http://127.0.0.1:'+str(port)+path,timeout=2) as response: data=json.load(response)
+     valid=isinstance(data,dict) and ('data' in data if path=='/v1/models' else 'system' in data)
+     status='API 可連線' if valid else '回應格式不符'
+    except Exception: status='未連線'
+    q.put((str(i),status))
+   try:
+    result=subprocess.run(['nvidia-smi','--query-gpu=name,memory.total,memory.free','--format=csv,noheader'],capture_output=True,text=True,timeout=8,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    info=result.stdout.strip() if result.returncode==0 else '無法取得 NVIDIA GPU 資訊'
+   except Exception: info='無法取得 NVIDIA GPU 資訊'
+   q.put(('done',info))
+  threading.Thread(target=worker,daemon=True).start()
+  def poll_core():
+   try:
+    while True:
+     key,value=q.get_nowait()
+     if key=='done': resource.set(value); btn.configure(state='normal'); return
+     tree.set(key,'status',value)
+   except queue.Empty: win.after(200,poll_core)
+  win.after(200,poll_core)
+ btn=ttk.Button(win,text='重新偵測 AI 引擎與 GPU',command=scan); btn.pack(pady=4)
+ ttk.Label(win,text='服務可連線不代表模型已載入或生成能力已驗證。').pack(pady=4)
+ ttk.Button(win,text='多媒體管理中心',command=multimedia_center).pack(pady=4)
+ scan()
 def multimedia_center():
  win=tk.Toplevel(root); win.title('AI 多媒體引擎管理中心'); win.geometry('760x540')
  ttk.Label(win,text='多媒體引擎登錄與本機工具啟動（生成介面尚待串接）').pack(pady=8)
@@ -557,6 +603,7 @@ def multimedia_center():
  ttk.Button(win,text='開啟本機 ComfyUI（需先啟動）',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=3)
  ttk.Button(win,text='關閉',command=win.destroy).pack(pady=3)
 tools={}
+ttk.Button(left,text='CH-Core AI 核心管理',command=core_center).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 多媒體引擎管理中心',command=multimedia_center).pack(fill='x',pady=2)
 ai_backend=tk.StringVar(value='自動選擇')
 ai_endpoint=tk.StringVar(value='http://127.0.0.1:8081/v1')
