@@ -1,0 +1,43 @@
+name: Publish Studio
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: studio-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and validate
+        run: |
+          python - <<'PY'
+          import json, zipfile, pathlib, hashlib, re, os
+          p=pathlib.Path('studio')
+          v=json.loads((p/'version.json').read_text())['version']
+          assert re.fullmatch(r'\d+\.\d+(?:\.\d+)?',v)
+          name=f'CityHearts_MICA_v{v}.zip'
+          with zipfile.ZipFile(name,'w',zipfile.ZIP_DEFLATED) as z:
+              for n in ['studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt']:
+                  b=(p/n).read_bytes()
+                  if n.endswith('.py'): compile(b,n,'exec')
+                  z.writestr(n,b)
+          old=json.loads(pathlib.Path('update.json').read_text())['version']
+          key=lambda s: tuple((list(map(int,s.split('.')))+[0,0])[:3])
+          assert key(v)>key(old), 'Version must increase'
+          pathlib.Path('update.json').write_text(json.dumps(dict(version=v,url=f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/releases/download/v{v}/{name}',sha256=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest(),notes='City Hearts Studio '+v),indent=2)+'\n')
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write(f'VERSION={v}\nPACKAGE={name}\n')
+          PY
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$VERSION" "$PACKAGE" --target "$GITHUB_SHA" --title "City Hearts Studio v$VERSION" --notes "Studio update $VERSION"
+      - name: Publish manifest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git commit -m "Publish update v$VERSION"
+          git push origin HEAD:main
