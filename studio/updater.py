@@ -2,7 +2,7 @@ import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, su
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.17.13'
+VERSION='0.17.14'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
 def secure_open(url,timeout):
@@ -73,9 +73,9 @@ def show(root,base,is_busy):
   if u:
    if not u.startswith('https://'): messagebox.showerror('錯誤','必須使用 HTTPS'); return
    cfg.write_text(json.dumps({'url':u}),encoding='utf-8')
- def apply(p):
+ def apply(p, trusted_online=False):
   if is_busy(): raise ValueError('生成中，不能更新')
-  if not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新完成後將自動重新啟動工作室。繼續？'): return
+  if not trusted_online and not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新完成後將自動重新啟動工作室。繼續？'): return
   new=install(base,p)
   try:
    helper="import os,sys,time,subprocess; time.sleep(2); subprocess.Popen([sys.executable,sys.argv[1]],cwd=sys.argv[2],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))"
@@ -89,19 +89,54 @@ def show(root,base,is_busy):
    try: apply(p)
    except Exception as e: messagebox.showerror('更新失敗',str(e))
  def online():
-  try:
-   u=source()
-   if not u: messagebox.showinfo('尚未設定','請先設定更新來源網址'); return
-   with secure_open(u,timeout=15) as r: m=json.loads(r.read(100000))
-   if ver(m['version'])<=ver(VERSION): messagebox.showinfo('更新','目前已是最新版本'); return
-   if not m['url'].startswith('https://'): raise ValueError('下載網址必須為 HTTPS')
-   if not messagebox.askyesno('發現新版',m['version']+'\n'+str(m.get('notes',''))+'\n下載？'): return
-   with tempfile.TemporaryDirectory() as d:
-    p=Path(d)/'update.zip'
-    with secure_open(m['url'],timeout=30) as r: b=r.read(50_000_001)
-    if len(b)>50_000_000 or hashlib.sha256(b).hexdigest()!=m['sha256'].lower(): raise ValueError('更新檔大小或 SHA256 驗證失敗')
-    p.write_bytes(b); apply(p)
-  except Exception as e: messagebox.showerror('線上更新失敗',str(e))
+  import threading,queue
+  if is_busy(): return
+  try: u=source()
+  except Exception as e: messagebox.showerror('更新失敗',str(e)); return
+  progress=tk.Toplevel(w); progress.title('自動更新'); progress.geometry('420x140'); progress.transient(w); progress.grab_set()
+  progress.protocol('WM_DELETE_WINDOW',lambda:None)
+  label=ttk.Label(progress,text='檢查版本…'); label.pack(pady=12)
+  bar=ttk.Progressbar(progress,maximum=100,mode='indeterminate'); bar.pack(fill='x',padx=20,pady=8); bar.start(12)
+  q=queue.Queue()
+  def worker():
+   try:
+    if not u.startswith('https://'): raise ValueError('更新來源必須為 HTTPS')
+    with secure_open(u,15) as response: m=json.loads(response.read(100000))
+    if ver(m['version'])<=ver(VERSION): q.put(('latest',None)); return
+    if not m['url'].startswith('https://'): raise ValueError('下載網址必須為 HTTPS')
+    q.put(('stage','下載 '+m['version']))
+    with secure_open(m['url'],30) as response:
+     total=int(response.headers.get('Content-Length') or 0); data=bytearray()
+     while True:
+      chunk=response.read(65536)
+      if not chunk: break
+      data.extend(chunk)
+      if len(data)>50_000_000: raise ValueError('更新包過大')
+      if total>0: q.put(('percent',min(95,95*len(data)/total)))
+    if hashlib.sha256(data).hexdigest()!=m['sha256'].lower(): raise ValueError('SHA256 驗證失敗')
+    q.put(('ready',bytes(data)))
+   except Exception as e: q.put(('error',str(e)))
+  def poll():
+   try:
+    while True:
+     kind,value=q.get_nowait()
+     if kind=='stage': label.configure(text=value)
+     elif kind=='percent': bar.stop(); bar.configure(mode='determinate',value=value)
+     elif kind=='ready':
+      bar.stop(); bar.configure(mode='determinate',value=96); label.configure(text='驗證及安裝，完成後自動重啟…'); progress.update_idletasks()
+      try:
+       with tempfile.TemporaryDirectory() as d:
+        p=Path(d)/'update.zip'; p.write_bytes(value); apply(p,trusted_online=True)
+      except Exception as e:
+       progress.destroy(); w.grab_set(); messagebox.showerror('更新失敗',str(e),parent=w)
+      return
+     else:
+      bar.stop(); progress.destroy(); w.grab_set()
+      if kind=='latest': messagebox.showinfo('更新','目前已是最新版本',parent=w)
+      else: messagebox.showerror('更新失敗',value,parent=w)
+      return
+   except queue.Empty: progress.after(100,poll)
+  threading.Thread(target=worker,daemon=True).start(); progress.after(100,poll)
  def cleanup():
   if is_busy(): return
   items=old_backups(base)
