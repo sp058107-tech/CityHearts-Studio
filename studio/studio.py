@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.0'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -374,7 +374,16 @@ if '--full-body' in sys.argv and body_path:
  import os
  if os.path.isfile(body_path):
   old=set(bpy.context.scene.objects)
-  bpy.ops.wm.obj_import(filepath=body_path,forward_axis='NEGATIVE_Y' if params.get('body_axis')=='Z' else 'NEGATIVE_Z',up_axis=params.get('body_axis','Y'))
+  axis=params.get('body_axis','auto')
+  if axis=='auto':
+   bounds=[]
+   with open(body_path,encoding='utf-8',errors='ignore') as src:
+    for line in src:
+     if line.startswith('v '):
+      try: bounds.append(tuple(map(float,line.split()[1:4])))
+      except ValueError: pass
+   axis='Z' if bounds and max(v[2] for v in bounds)-min(v[2] for v in bounds)>max(v[1] for v in bounds)-min(v[1] for v in bounds) else 'Y'
+  bpy.ops.wm.obj_import(filepath=body_path,forward_axis='NEGATIVE_Y' if axis=='Z' else 'NEGATIVE_Z',up_axis=axis)
   imported=[o for o in bpy.context.scene.objects if o not in old and o.type=='MESH']
   if imported:
    for o in old:
@@ -470,6 +479,15 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
    if pb:
     pb.rotation_mode='XYZ'; pb.rotation_euler=(0,0,amount); pb.keyframe_insert(data_path='rotation_euler',frame=frame)
  scene.frame_set(1)
+ def start_motion():
+  for window in bpy.context.window_manager.windows:
+   for area in window.screen.areas:
+    if area.type=='VIEW_3D':
+     with bpy.context.temp_override(window=window,area=area):
+      if not window.screen.is_animation_playing: bpy.ops.screen.animation_play()
+     return None
+  return None
+ bpy.app.timers.register(start_motion,first_interval=1.0)
 mid=(lo+hi)/2
 h=(hi-lo).length
 bpy.context.scene.unit_settings.system='METRIC'
@@ -509,7 +527,17 @@ if pts:
 def body_editor():
  exe=tools.get('Blender')
  win=tk.Toplevel(root); win.title('人物體型即時預覽'); win.geometry('900x650'); win.minsize(650,500)
- controls=ttk.Frame(win); controls.pack(side='left',fill='y',padx=8)
+ panel=ttk.Frame(win); panel.pack(side='left',fill='y',padx=8)
+ scroll=tk.Canvas(panel,width=300,highlightthickness=0)
+ bar=ttk.Scrollbar(panel,orient='vertical',command=scroll.yview)
+ bar.pack(side='right',fill='y'); scroll.pack(side='left',fill='y',expand=True)
+ scroll.configure(yscrollcommand=bar.set)
+ controls=ttk.Frame(scroll); slot=scroll.create_window((0,0),window=controls,anchor='nw')
+ controls.bind('<Configure>',lambda e:scroll.configure(scrollregion=scroll.bbox('all')))
+ scroll.bind('<Configure>',lambda e:scroll.itemconfigure(slot,width=e.width))
+ def wheel(e):
+  if str(e.widget).startswith(str(panel)): scroll.yview_scroll(-int(e.delta/120),'units')
+ win.bind('<MouseWheel>',wheel,add='+')
  view=tk.Canvas(win,bg='#202733',highlightthickness=0); view.pack(side='right',fill='both',expand=True,padx=8,pady=8)
  specs=[('身高 cm',140,200,165),('肩寬 cm',30,55,40),('胸部寬度 cm',24,48,34),('腰部寬度 cm',20,45,28),('臀部寬度 cm',26,50,36),('手臂粗細倍率',.65,1.5,1),('腿部長度比例',.40,.55,.47)]
  vals=[]; labels=[]
@@ -603,28 +631,20 @@ for screen in bpy.data.screens:
  ttk.Button(controls,text='選擇女性人體 OBJ',command=lambda:choose_base_body('女性')).pack(pady=4)
  ttk.Button(controls,text='選擇男性人體 OBJ',command=lambda:choose_base_body('男性')).pack(pady=4)
  ttk.Button(controls,text='使用內建實驗人體',command=lambda:appearance.pop('base_body_obj',None)).pack(pady=4)
- axis=tk.StringVar(value=appearance.get('body_axis','Y'))
- ttk.Label(controls,text='外部人體向上軸').pack()
- ttk.Combobox(controls,textvariable=axis,values=['Y','Z'],state='readonly',width=8).pack()
- adjustments={}
- for key,label,default,low,high in [('body_scale','外部人體相對尺寸',1,.75,1.25),('body_neck','頸部垂直接合',.12,-.5,.5),('body_depth','頸部前後接合',0,-.5,.5)]:
-  var=tk.DoubleVar(value=appearance.get(key,default)); adjustments[key]=var
-  ttk.Label(controls,text=label).pack()
-  ttk.Scale(controls,from_=low,to=high,variable=var).pack(fill='x')
-
- def preview_character():
-  appearance['motion_preview']=motion.get()
-  appearance['rig_preview']=rig_enabled.get()
-  appearance['body_axis']=axis.get()
-  appearance.update({k:v.get() for k,v in adjustments.items()})
+ ttk.Label(controls,text='人體方向及頸部：自動估算').pack(pady=5)
+ def preview_character(play=False):
+  appearance['motion_preview']='sway' if play else 'none'
+  appearance['rig_preview']=bool(play or rig_enabled.get())
+  appearance.update(body_axis='auto',body_scale=1,body_neck=.12,body_depth=0)
+  if play and not appearance.get('base_body_obj'):
+   messagebox.showinfo('動畫預覽','目前動畫需要完整外部無頭 A 姿勢人體 OBJ。',parent=win); return
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
- motion=tk.StringVar(value=appearance.get('motion_preview','none'))
- ttk.Label(controls,text='實驗動畫：none 無 / sway 身體擺動').pack()
- ttk.Combobox(controls,textvariable=motion,values=['none','sway'],state='readonly').pack()
  rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
  ttk.Checkbutton(controls,text='實驗骨架及自動蒙皮（外部 A 姿勢人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
+ ttk.Button(controls,text='播放動畫（Blender）',command=lambda:preview_character(True)).pack(pady=4)
+ ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
  global busy
