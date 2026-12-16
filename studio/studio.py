@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.3'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.4'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -360,6 +360,7 @@ def analyze_photo(automatic=False,generate=False):
  ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
  resultbox=queue.Queue(); source_photo=photo
+ download_decision=queue.Queue()
  if generate: busy=True; status.set('AI 生成：正在辨識照片')
  def close():
   global busy
@@ -391,7 +392,15 @@ def analyze_photo(automatic=False,generate=False):
     name=str(m.get('id','')).lower()
     return any(x in name for x in ('qwen2-vl','qwen2.5-vl','qwen3-vl','llava','minicpm-v','gemma-3','gemma3','internvl','pixtral','vision'))
    model=next((m['id'] for m in models if vision(m)),None)
-   if not model: raise RuntimeError('沒有偵測到已下載的相容視覺模型，請先在 LM Studio 下載一個視覺模型，例如 Qwen2.5-VL-3B')
+   if not model:
+    if not cli: raise RuntimeError('找不到 LM Studio CLI，無法自動下載模型')
+    resultbox.put(('download','需要下載 Qwen2.5-VL-3B 量化視覺模型，可能需要數 GB 磁碟空間及網路流量。'))
+    if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
+    resultbox.put(('progress','正在下載視覺模型，請勿關閉程式…'))
+    command('get','qwen2.5-vl-3b','--gguf','--quantization','Q4_K_M','--yes',timeout=3600)
+    models=get_models()
+    model=next((m['id'] for m in models if vision(m)),None)
+    if not model: raise RuntimeError('下載後尚未偵測到視覺模型，請確認 LM Studio 模型清單')
    if cli:
     loaded=command('ps','--json')
     if model.lower() not in loaded.lower():
@@ -409,6 +418,12 @@ def analyze_photo(automatic=False,generate=False):
   if not win.winfo_exists(): return
   try: kind,val=resultbox.get_nowait()
   except queue.Empty: win.after(200,check_result); return
+  if kind=='download':
+   download_decision.put(messagebox.askyesno('下載 AI 視覺模型',val+'\\n是否允許下載？',parent=win))
+   win.after(200,check_result); return
+  if kind=='progress':
+   output.delete('1.0','end'); output.insert('end',val)
+   win.after(200,check_result); return
   output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal')
   if kind=='ok' and automatic and photo==source_photo: apply_appearance(True)
