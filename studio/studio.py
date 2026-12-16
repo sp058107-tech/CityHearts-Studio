@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.4'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.7'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -360,6 +360,7 @@ def analyze_photo(automatic=False,generate=False):
  ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
  resultbox=queue.Queue(); source_photo=photo
+ selected_backend=ai_backend.get()
  download_decision=queue.Queue()
  if generate: busy=True; status.set('AI 生成：正在辨識照片')
  def close():
@@ -370,7 +371,7 @@ def analyze_photo(automatic=False,generate=False):
  def worker(p):
   try:
    import urllib.request,base64,io
-   endpoint='http://127.0.0.1:1234/v1'
+   endpoint='http://127.0.0.1:11434/v1' if selected_backend=='Ollama' else 'http://127.0.0.1:1234/v1'
    import urllib.error
    cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
@@ -381,9 +382,19 @@ def analyze_photo(automatic=False,generate=False):
     return r.stdout
    def get_models():
     with urllib.request.urlopen(endpoint+'/models',timeout=3) as r: return json.load(r)['data']
+   vram=0
+   try:
+    gpu=subprocess.run(['nvidia-smi','--query-gpu=memory.free','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=8,creationflags=flags)
+    vram=max(int(x.strip()) for x in gpu.stdout.splitlines() if x.strip().isdigit())
+   except Exception: pass
+   context=2048 if 0<vram<5000 else 4096
+   resultbox.put(('progress','GPU 可用顯示記憶體：'+(str(vram)+' MiB' if vram else '未知')+'；Context '+str(context)))
    try: models=get_models()
    except (OSError,urllib.error.URLError):
-    command('server','start','--port','1234')
+    if selected_backend=='Ollama':
+     ollama=shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs'/'Ollama'/'ollama.exe')
+     subprocess.Popen([ollama,'serve'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
+    else: command('server','start','--port','1234')
     for attempt in range(20):
      try: models=get_models(); break
      except (OSError,urllib.error.URLError): time.sleep(1)
@@ -393,6 +404,7 @@ def analyze_photo(automatic=False,generate=False):
     return any(x in name for x in ('qwen2-vl','qwen2.5-vl','qwen3-vl','llava','minicpm-v','gemma-3','gemma3','internvl','pixtral','vision'))
    model=next((m['id'] for m in models if vision(m)),None)
    if not model:
+    if selected_backend=='Ollama': raise RuntimeError('Ollama 尚無可辨識的視覺模型，請先安裝相容模型')
     if not cli: raise RuntimeError('找不到 LM Studio CLI，無法自動下載模型')
     resultbox.put(('download','需要下載 Qwen2.5-VL-3B 量化視覺模型，可能需要數 GB 磁碟空間及網路流量。'))
     if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
@@ -401,11 +413,11 @@ def analyze_photo(automatic=False,generate=False):
     models=get_models()
     model=next((m['id'] for m in models if vision(m)),None)
     if not model: raise RuntimeError('下載後尚未偵測到視覺模型，請確認 LM Studio 模型清單')
-   if cli:
+   if cli and selected_backend!='Ollama':
     loaded=command('ps','--json')
     if model.lower() not in loaded.lower():
-     command('load',model,'--context-length','4096',timeout=180)
-   im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
+     command('load',model,'--context-length',str(context),timeout=180)
+   im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((768,768) if context==2048 else (1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
    prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
    data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
@@ -470,6 +482,9 @@ def analyze_photo(automatic=False,generate=False):
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
 tools={}
+ai_backend=tk.StringVar(value='LM Studio')
+ttk.Label(left,text='本機 AI 辨識服務').pack(fill='x')
+ttk.Combobox(left,textvariable=ai_backend,values=['LM Studio','Ollama'],state='readonly').pack(fill='x',pady=2)
 auto_blender=tk.BooleanVar(value=True)
 ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
