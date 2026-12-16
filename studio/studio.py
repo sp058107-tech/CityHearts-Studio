@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.9'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.10'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -156,6 +156,44 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
+def eye_preview():
+ if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
+ exe=tools.get('Blender')
+ if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
+ model=textured if textured else mesh
+ script=base/'eye_preview_runtime.py'
+ script.write_text("""import bpy, sys
+from mathutils import Vector
+p=sys.argv[sys.argv.index('--')+1]
+bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
+bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
+objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
+pts=[o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
+hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
+mid=(lo+hi)/2
+w=hi.x-lo.x; h=hi.z-lo.z
+def mat(name,color):
+ m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); return m
+white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',(.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
+for side in (-1,1):
+ name='L' if side<0 else 'R'
+ r=w*.075
+ pos=Vector((mid.x+side*w*.16,lo.y+r*.9,mid.z+h*.12))
+ bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r,location=pos)
+ eye=bpy.context.object; eye.name='Eye_'+name; eye.data.materials.append(white)
+ for poly in eye.data.polygons: poly.use_smooth=True
+ for label,material,ratio,offset in [('Iris',iris,.46,.91),('Pupil',pupil,.22,.98)]:
+  bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r*ratio,location=pos+Vector((0,-r*offset,0)))
+  o=bpy.context.object; o.name=label+'_'+name; o.scale.y=.18; o.data.materials.append(material); o.parent=eye; o.matrix_parent_inverse=eye.matrix_world.inverted()
+  for poly in o.data.polygons: poly.use_smooth=True
+for screen in bpy.data.screens:
+ for area in screen.areas:
+  if area.type=='VIEW_3D':
+   sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
+""",encoding='utf-8')
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
+ say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
  exe=tools.get('Blender')
@@ -183,6 +221,7 @@ if pts:
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
 tools={}
+ttk.Button(bar,text="獨立眼球預覽",command=eye_preview).pack(side="right",padx=5)
 ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",padx=5)
 for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('開啟混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('開啟 LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]: ttk.Button(left,text=label,command=fn).pack(fill='x',pady=2)
 from updater import show as show_update
