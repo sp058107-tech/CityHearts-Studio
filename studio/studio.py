@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.21'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.22'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -191,7 +191,7 @@ def eye_preview(brows=False, hairstyle=None,preserve_texture=False,full_body=Fal
  model=textured if textured else mesh
  script=base/'eye_preview_runtime.py'
  script.write_text("""import bpy, sys, json
-from mathutils import Vector
+from mathutils import Vector, Matrix, Quaternion
 params=json.loads(next((a[9:] for a in sys.argv if a.startswith('--params=')),'{}'))
 p=sys.argv[sys.argv.index('--')+1]
 brows='--brows' in sys.argv
@@ -203,6 +203,16 @@ bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=Fal
 bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
 objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
 pts=[o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+if not pts: raise RuntimeError('No imported face mesh')
+raw_lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
+raw_hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
+factor=.26/max(raw_hi.z-raw_lo.z,1e-8)
+transform=Matrix.Scale(factor,4) @ Matrix.Translation(-(raw_lo+raw_hi)/2)
+for o in objs:
+ o.matrix_world=transform @ o.matrix_world
+ for poly in o.data.polygons: poly.use_smooth=True
+bpy.context.view_layer.update()
+pts=[o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
 lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
 hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
 mid=(lo+hi)/2
@@ -210,7 +220,7 @@ w=hi.x-lo.x; h=hi.z-lo.z
 def mat(name,color):
  m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); return m
 white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',rgb(params['iris_color'][1:]) if params.get('iris_color') else (.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
-for side in (-1,1):
+for side in (() if '--full-body' in sys.argv else (-1,1)):
  name='L' if side<0 else 'R'
  r=w*.075*params.get('eye_size',1)
  pos=Vector((mid.x+side*w*.16,lo.y+r*.9,mid.z+h*.12))
@@ -221,7 +231,7 @@ for side in (-1,1):
   bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r*ratio,location=pos+Vector((0,-r*offset,0)))
   o=bpy.context.object; o.name=label+'_'+name; o.scale.y=.18; o.data.materials.append(material); o.parent=eye; o.matrix_parent_inverse=eye.matrix_world.inverted()
   for poly in o.data.polygons: poly.use_smooth=True
-if brows:
+if brows and '--full-body' not in sys.argv:
  import math
  hair=mat('Brow and lash',rgb(params['brow_color'][1:]) if params.get('brow_color') else (.055,.035,.025))
  def strand(name,points,radius):
@@ -243,7 +253,7 @@ if skin_rgb:
  skin=mat('Estimated visible skin',rgb(skin_rgb))
  for o in objs:
   o.data.materials.clear(); o.data.materials.append(skin)
-if style:
+if style and '--full-body' not in sys.argv:
  import math
  hm=mat('Hair',rgb(hair_rgb) if hair_rgb else (.055,.035,.025))
  cu=bpy.data.curves.new('Hair strands','CURVE'); cu.dimensions='3D'; cu.bevel_depth=w*.006; cu.bevel_resolution=2; cu.materials.append(hm)
@@ -283,12 +293,27 @@ if '--full-body' in sys.argv:
  if params.get('bottom_style')=='skirt':
   bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
   bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom)
- mid.z-=h*2.2
- h*=3.6
+bpy.context.view_layer.update()
+all_objs=[o for o in bpy.context.scene.objects if o.type in ('MESH','CURVE')]
+pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
+lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
+hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
+if '--full-body' in sys.argv:
+ factor=1.65/max(hi.z-lo.z,1e-8)
+ transform=Matrix.Scale(factor,4) @ Matrix.Translation(Vector((-(lo.x+hi.x)/2,-(lo.y+hi.y)/2,-lo.z)))
+ for o in all_objs:
+  if o.parent is None: o.matrix_world=transform @ o.matrix_world
+ bpy.context.view_layer.update()
+ pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
+ lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
+ hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
+mid=(lo+hi)/2
+h=(hi-lo).length
+bpy.context.scene.unit_settings.system='METRIC'
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
-   sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
+   sp=area.spaces.active; sp.shading.type='SOLID'; sp.shading.color_type='TEXTURE'; sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
