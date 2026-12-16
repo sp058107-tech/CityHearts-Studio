@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.4'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -97,7 +97,7 @@ def poll():
    if auto_preview_pending:
     auto_preview_pending=False
     if auto_blender.get() and tools.get('Blender'):
-     try: eye_preview(True,appearance.get('hair_style'),preserve_texture=True)
+     try: eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
      except Exception as e: say('Blender 預覽失敗：'+str(e))
     elif auto_blender.get(): say('未偵測到 Blender，已保留內建模型預覽')
   elif kind=='texture_error':
@@ -169,14 +169,15 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
-def eye_preview(brows=False, hairstyle=None,preserve_texture=False):
+def eye_preview(brows=False, hairstyle=None,preserve_texture=False,full_body=False):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
  if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
  model=textured if textured else mesh
  script=base/'eye_preview_runtime.py'
- script.write_text("""import bpy, sys
+ script.write_text("""import bpy, sys, json
 from mathutils import Vector
+params=json.loads(next((a[9:] for a in sys.argv if a.startswith('--params=')),'{}'))
 p=sys.argv[sys.argv.index('--')+1]
 brows='--brows' in sys.argv
 style=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--hair=')),None)
@@ -193,10 +194,10 @@ mid=(lo+hi)/2
 w=hi.x-lo.x; h=hi.z-lo.z
 def mat(name,color):
  m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); return m
-white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',(.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
+white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',rgb(params['iris_color'][1:]) if params.get('iris_color') else (.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
 for side in (-1,1):
  name='L' if side<0 else 'R'
- r=w*.075
+ r=w*.075*params.get('eye_size',1)
  pos=Vector((mid.x+side*w*.16,lo.y+r*.9,mid.z+h*.12))
  bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r,location=pos)
  eye=bpy.context.object; eye.name='Eye_'+name; eye.data.materials.append(white)
@@ -207,7 +208,7 @@ for side in (-1,1):
   for poly in o.data.polygons: poly.use_smooth=True
 if brows:
  import math
- hair=mat('Brow and lash',(.055,.035,.025))
+ hair=mat('Brow and lash',rgb(params['brow_color'][1:]) if params.get('brow_color') else (.055,.035,.025))
  def strand(name,points,radius):
   cu=bpy.data.curves.new(name,'CURVE'); cu.dimensions='3D'; cu.bevel_depth=radius; cu.bevel_resolution=2
   sp=cu.splines.new('POLY'); sp.points.add(len(points)-1)
@@ -244,12 +245,37 @@ if style:
    sp=cu.splines.new('POLY'); sp.points.add(2)
    for q,p in zip(sp.points,pts): q.co=(*p,1)
  ob=bpy.data.objects.new('Hair_'+style,cu); bpy.context.collection.objects.link(ob)
+if '--full-body' in sys.argv:
+ skin=mat('Body skin estimate',rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33))
+ top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38))
+ bottom=mat('Bottom fabric',rgb(params['bottom_color'][1:]) if params.get('bottom_color') else (.15,.17,.2))
+ def ell(name,x,y,z,sx,sy,sz,material):
+  bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=12,location=(mid.x+x*w,mid.y+y*w,lo.z+z*h))
+  o=bpy.context.object; o.name=name; o.scale=(sx*w,sy*w,sz*h); o.data.materials.append(material)
+  for poly in o.data.polygons: poly.use_smooth=True
+ ell('Neck',0,0,-.12,.25,.25,.25,skin)
+ ell('Torso garment',0,0,-1.15,1.02,.48,.95,top)
+ ell('Hip garment',0,0,-2.05,.85,.48,.48,bottom)
+ for side in (-1,1):
+  x=side*1.05
+  ell('Upper arm',x,0,-.85,.25,.25,.65,top if params.get('top_style') in ('short_sleeve','long_sleeve') else skin)
+  ell('Forearm',x,0,-1.95,.20,.20,.55,top if params.get('top_style')=='long_sleeve' else skin)
+  ell('Hand',x,0,-2.55,.19,.15,.23,skin)
+  x=side*.43
+  ell('Thigh',x,0,-2.95,.40,.38,.85,bottom)
+  ell('Shin',x,0,-4.45,.27,.26,.75,bottom if params.get('bottom_style')=='pants' else skin)
+  ell('Shoe',x,-.22,-5.22,.30,.48,.20,bottom)
+ if params.get('bottom_style')=='skirt':
+  bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
+  bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom)
+ mid.z-=h*2.2
+ h*=3.6
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
    sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else []))
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -349,7 +375,7 @@ def analyze_photo(automatic=False,generate=False):
    if not model: raise ValueError('請先在 LM Studio 載入支援圖片的視覺模型')
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。'
+   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
    data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
    req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
    with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
@@ -384,9 +410,13 @@ def analyze_photo(automatic=False,generate=False):
    if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
    new={}
    if data.get('hair_style') in ('short','long'): new['hair_style']=data['hair_style']
-   for key in ('hair_color','skin_color'):
+   for key in ('hair_color','skin_color','iris_color','brow_color','top_color','bottom_color'):
     val=data.get(key)
     if isinstance(val,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',val): new[key]=val
+   for key,allowed in [('top_style',('short_sleeve','long_sleeve','sleeveless')),('bottom_style',('pants','shorts','skirt'))]:
+    if data.get(key) in allowed: new[key]=data[key]
+   size=data.get('eye_size')
+   if type(size) in (int,float) and .85<=size<=1.15: new['eye_size']=size
    if not new: raise ValueError('沒有可套用的可見外觀參數')
    if not auto and not messagebox.askyesno('確認套用',json.dumps(new,ensure_ascii=False,indent=2)+'\\n膚色會在髮型預覽中暫時取代照片材質，原模型不會修改。',parent=win): return
    appearance.clear(); appearance.update(new)
