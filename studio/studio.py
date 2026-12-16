@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.12'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.13'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -320,17 +320,56 @@ if pts:
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
 def body_editor():
  exe=tools.get('Blender')
- if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
- win=tk.Toplevel(root); win.title('人物體型原型'); win.geometry('420x520')
+ win=tk.Toplevel(root); win.title('人物體型即時預覽'); win.geometry('900x650'); win.minsize(650,500)
+ controls=ttk.Frame(win); controls.pack(side='left',fill='y',padx=8)
+ view=tk.Canvas(win,bg='#202733',highlightthickness=0); view.pack(side='right',fill='both',expand=True,padx=8,pady=8)
  specs=[('身高 cm',140,200,165),('肩寬 cm',30,55,40),('胸部寬度 cm',24,48,34),('腰部寬度 cm',20,45,28),('臀部寬度 cm',26,50,36),('手臂粗細倍率',.65,1.5,1),('腿部長度比例',.40,.55,.47)]
- vals=[]
+ vals=[]; labels=[]
+ angle=tk.StringVar(value='正面')
+ def redraw(*args):
+  if len(vals)!=7:return
+  h,shoulder,chest,waist,hip,arm,leg=[v.get() for v in vals]
+  view.delete('all'); w=view.winfo_width(); ht=view.winfo_height()
+  scale=max(.1,min((ht-70)/210,(w-40)/85)); cx=w/2; floor=ht-30
+  side=angle.get()=='側面'
+  def oval(x,z,rx,rz,depth=None):
+   if side: x=0; rx=depth if depth is not None else rx
+   view.create_oval(cx+(x-rx)*scale,floor-(z+rz)*scale,cx+(x+rx)*scale,floor-(z-rz)*scale,fill='#b6a28f',outline='#796c60',width=1)
+  def limb(x1,z1,x2,z2,r):
+   if side:x1=x2=0
+   view.create_line(cx+x1*scale,floor-z1*scale,cx+x2*scale,floor-z2*scale,fill='#b6a28f',width=max(1,int(2*r*scale)),capstyle='round')
+  pelvis=h*leg; sh=h*.80
+  for sign in (-1,1):
+   x=sign*hip*.25
+   limb(x,pelvis,x,pelvis*.52,h*.052); limb(x,pelvis*.52,x,h*.045,h*.034)
+   oval(x,h*.025,h*.035,h*.025,h*.065)
+  oval(0,pelvis,hip/2,h*.09,h*.085)
+  oval(0,pelvis+h*.10,waist/2,h*.09,h*.065)
+  oval(0,(sh+pelvis)/2+h*.06,chest/2,(sh-pelvis)*.38,h*.085)
+  for sign in (-1,1):
+   x=sign*shoulder/2; ex=x+sign*h*.035; wx=x+sign*h*.055
+   limb(x,sh,ex,h*.60,h*.032*arm); limb(ex,h*.60,wx,h*.44,h*.025*arm)
+   oval(wx,h*.415,h*.023*arm,h*.04,h*.018*arm)
+  oval(0,h*.85,h*.033,h*.055,h*.035); oval(0,h*.935,h*.058,h*.065,h*.071)
+  view.create_line(15,floor, w-15,floor,fill='#77808c')
+  view.create_text(w/2,15,text='即時比例示意（非最終 3D 網格）',fill='white')
+  view.create_text(w/2,ht-12,text=f'身高 {h:.1f} cm ｜ {angle.get()}',fill='white')
+ def changed(x,out):
+  out.configure(text=f'{float(x):.2f}'); redraw()
  for label,lo,hi,default in specs:
   v=tk.DoubleVar(value=default); vals.append(v)
-  row=ttk.Frame(win); row.pack(fill='x',padx=12,pady=5)
+  row=ttk.Frame(controls); row.pack(fill='x',padx=8,pady=5)
   ttk.Label(row,text=label).pack(side='left')
-  out=ttk.Label(row,text=f'{default:.2f}'); out.pack(side='right')
-  ttk.Scale(win,from_=lo,to=hi,variable=v,command=lambda x,o=out:o.configure(text=f'{float(x):.2f}')).pack(fill='x',padx=12)
+  out=ttk.Label(row,text=f'{default:.2f}'); out.pack(side='right'); labels.append(out)
+  ttk.Scale(controls,from_=lo,to=hi,variable=v,length=270,command=lambda x,o=out:changed(x,o)).pack(fill='x',padx=8)
+ def reset():
+  for v,out,(_,lo,hi,d) in zip(vals,labels,specs): v.set(d); out.configure(text=f'{d:.2f}')
+  redraw()
+ combo=ttk.Combobox(controls,textvariable=angle,values=['正面','側面'],state='readonly'); combo.pack(fill='x',padx=8,pady=8); combo.bind('<<ComboboxSelected>>',redraw)
+ ttk.Button(controls,text='恢復預設體型',command=reset).pack(pady=4)
+ view.bind('<Configure>',redraw); win.after_idle(redraw)
  def preview_body():
+  if not exe: messagebox.showwarning('提示','請先偵測 Blender',parent=win); return
   script=base/'body_preview_runtime.py'
   script.write_text("""import bpy,sys,json
 from mathutils import Vector
@@ -365,7 +404,7 @@ for screen in bpy.data.screens:
    area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
 """,encoding='utf-8')
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
- ttk.Button(win,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+ ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
  global busy
