@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.4'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.5'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -386,6 +386,28 @@ if '--full-body' in sys.argv and body_path:
    for o in imported:
     o.matrix_world=tr @ o.matrix_world
     for poly in o.data.polygons: poly.use_smooth=True
+   bpy.context.view_layer.update()
+   # CH-Morph: bounded regional deformation, preserves topology and UVs.
+   import math
+   for o in imported:
+    if o.data.shape_keys: continue
+    basis=o.shape_key_add(name='Basis',from_mix=False)
+    inv=o.matrix_world.inverted()
+    body_height=max((high.z-low.z)*scale,1e-8)
+    body_top=lo.z+h*float(params.get('body_neck',.12))
+    for name,center,width,ratio in [('CH Shoulder',.86,.09,float(params.get('shoulder_cm',40))/40),('CH Chest',.76,.10,float(params.get('chest_cm',34))/34),('CH Waist',.60,.09,float(params.get('waist_cm',28))/28),('CH Hip',.48,.10,float(params.get('hip_cm',36))/36)]:
+     key=o.shape_key_add(name=name,from_mix=False)
+     for i,v in enumerate(basis.data):
+      q=o.matrix_world @ v.co
+      z=1+(q.z-body_top)/body_height
+      weight=math.exp(-((z-center)/width)**2)
+      # Limit lateral deformation to the central body, not distant hands.
+      lateral=abs(q.x-mid.x)/body_height
+      weight*=max(0,min(1,(.30-lateral)/.12))
+      q.x=mid.x+(q.x-mid.x)*(1+max(-.25,min(.25,ratio-1))*weight)
+      key.data[i].co=inv @ q
+     key.value=1
+
 bpy.context.view_layer.update()
 all_objs=[o for o in bpy.context.scene.objects if o.type in ('MESH','CURVE')]
 pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
