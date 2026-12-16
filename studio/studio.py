@@ -308,14 +308,13 @@ if '--full-body' in sys.argv:
   if name=='Hip garment': o.scale.x*=float(params.get('hip_cm',36))/36
   if name in ('Upper arm','Forearm'): o.scale.x*=float(params.get('arm_ratio',1)); o.scale.y*=float(params.get('arm_ratio',1)); o.location.x*=float(params.get('shoulder_cm',40))/40
   for poly in o.data.polygons: poly.use_smooth=True
- ell('Neck',0,0,-.08,.25,.26,.30,skin)
- # Ring-based torso with distinct shoulders, waist and hips.
+ # Continuous clothed body prototype, with overlapping anatomical sections.
  def rings_mesh(name,sections,material):
   import math
   vs=[]; fs=[]; n=64
-  for z,rx,ry in sections:
+  for z,x,y,rx,ry in sections:
    for i in range(n):
-    a=2*math.pi*i/n; vs.append((mid.x+rx*w*math.cos(a),mid.y+ry*w*math.sin(a),lo.z+z*h))
+    a=2*math.pi*i/n; vs.append((mid.x+(x+rx*math.cos(a))*w,mid.y+(y+ry*math.sin(a))*w,lo.z+z*h))
   for j in range(len(sections)-1):
    for i in range(n): fs.append((j*n+i,j*n+(i+1)%n,(j+1)*n+(i+1)%n,(j+1)*n+i))
   fs.extend([tuple(reversed(range(n))),tuple(range((len(sections)-1)*n,len(sections)*n))])
@@ -324,19 +323,20 @@ if '--full-body' in sys.argv:
   for poly in me.polygons: poly.use_smooth=True
   return ob
  chest=float(params.get('chest_cm',34))/34; waist=float(params.get('waist_cm',28))/28
- shoulder=float(params.get('shoulder_cm',40))/40
- rings_mesh('Shaped torso',[(-2.12,.78,.43),(-1.85,.68*waist,.38),(-1.55,.62*waist,.35),(-1.2,.76*chest,.45),(-.85,.86*chest,.48),(-.55,.92*shoulder,.38),(-.35,.68*shoulder,.30),(-.22,.27,.25)],top)
- ell('Hip garment',0,0,-2.05,.85,.48,.48,bottom)
+ shoulder=float(params.get('shoulder_cm',40))/40; hip=float(params.get('hip_cm',36))/36
+ arm=float(params.get('arm_ratio',1))
+ # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
+ rings_mesh('Neck transition',[(-.36,0,0,.29,.27),(-.22,0,0,.24,.23),(-.06,0,0,.22,.22),(.12,0,0,.24,.24)],skin)
+ rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.36,0,0,.48,.28),(-.30,0,0,.27,.24)],top)
+ rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
-  x=side*.94
-  ell('Upper arm',x*.85,0,-.85,.29,.27,.70,top if params.get('top_style') in ('short_sleeve','long_sleeve') else skin)
-  ell('Forearm',x*.85,0,-1.95,.23,.22,.64,top if params.get('top_style')=='long_sleeve' else skin)
-  ell('Hand',x*.85,0,-2.55,.19,.15,.26,skin)
-  x=side*.43
-  ell('Thigh',x,0,-2.95,.40,.38,.85,bottom)
-  ell('Shin',x,0,-4.40,.30,.28,.82,skin if params.get('bottom_style')=='shorts' else bottom)
-  ell('Shoe',x,-.22,-5.22,.30,.48,.20,bottom)
-  # Fuse overlapping body primitives by material; retain separate face and hair.
+  x=side*.85*shoulder
+  rings_mesh('Sleeve and arm',[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.05,x,0,.25*arm,.25*arm),(-.72,x*.94,0,.26*arm,.24*arm),(-.56,x*.83,0,.16*arm,.18*arm)],top if params.get('top_style')=='long_sleeve' else skin)
+  ell('Hand',x,0,-2.57,.15,.12,.23,skin)
+  x=side*.43*hip
+  rings_mesh('Leg',[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)],bottom)
+  ell('Shoe',x,-.19,-5.17,.23,.40,.16,bottom)
+ # Fuse touching parts of the same material without destroying the face UV.
  for material in (skin,top,bottom):
   parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
   if not parts: continue
@@ -345,8 +345,8 @@ if '--full-body' in sys.argv:
   bpy.context.view_layer.objects.active=parts[0]
   bpy.ops.object.join(); o=bpy.context.object
   bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
-  mod=o.modifiers.new('Continuous surface','REMESH'); mod.mode='VOXEL'; mod.voxel_size=.004; bpy.ops.object.modifier_apply(modifier=mod.name)
-  mod=o.modifiers.new('Surface smoothing','SMOOTH'); mod.factor=.65; mod.iterations=5; bpy.ops.object.modifier_apply(modifier=mod.name)
+  mod=o.modifiers.new('Continuous surface','REMESH'); mod.mode='VOXEL'; mod.voxel_size=.0025; bpy.ops.object.modifier_apply(modifier=mod.name)
+  mod=o.modifiers.new('Surface smoothing','SMOOTH'); mod.factor=.55; mod.iterations=6; bpy.ops.object.modifier_apply(modifier=mod.name)
   for poly in o.data.polygons: poly.use_smooth=True
  if params.get('bottom_style')=='skirt' or params.get('top_style')=='robe':
   bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
