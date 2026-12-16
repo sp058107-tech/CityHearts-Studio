@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.13'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -305,7 +305,44 @@ for screen in bpy.data.screens:
 """,encoding='utf-8')
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
  ttk.Button(win,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+def analyze_photo():
+ if photo is None: messagebox.showwarning('提示','請先匯入人物照片'); return
+ if busy: messagebox.showwarning('提示','請等待目前工作完成'); return
+ win=tk.Toplevel(root); win.title('AI 照片辨識'); win.geometry('650x580')
+ ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
+ output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
+ resultbox=queue.Queue()
+ def worker(p):
+  try:
+   import urllib.request,base64,io
+   endpoint='http://127.0.0.1:1234/v1'
+   with urllib.request.urlopen(endpoint+'/models',timeout=10) as r: models=json.load(r)['data']
+   model=next((m['id'] for m in models if m.get('id') and not any(x in m['id'].lower() for x in ('embed','rerank'))),None)
+   if not model: raise ValueError('請先在 LM Studio 載入支援圖片的視覺模型')
+   im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
+   url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
+   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。'
+   data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
+   req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
+   with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
+   resultbox.put(('ok',answer))
+  except Exception as e: resultbox.put(('error',str(e)))
+ def check_result():
+  if not win.winfo_exists(): return
+  try: kind,val=resultbox.get_nowait()
+  except queue.Empty: win.after(200,check_result); return
+  output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
+  start.configure(state='normal')
+ def begin():
+  start.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
+  threading.Thread(target=worker,args=(photo,),daemon=True).start(); win.after(200,check_result)
+ def save():
+  p=filedialog.asksaveasfilename(parent=win,defaultextension='.txt',filetypes=[('文字報告','*.txt')])
+  if p: Path(p).write_text(output.get('1.0','end-1c'),encoding='utf-8')
+ start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
+ ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
 tools={}
+ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
 ttk.Combobox(left,textvariable=hair_style,values=['短髮','長髮'],state='readonly').pack(fill='x',pady=2)
