@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.0'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -541,6 +541,53 @@ CH_PROVIDERS=(
  ('CH-Brain','LocalAI',8080,'/v1/models','相容模型服務'),
  ('CH-Image','ComfyUI',8188,'/system_stats','圖像 / 相容工作流程'),
 )
+def model_center():
+ import threading,queue,urllib.request
+ win=tk.Toplevel(root); win.title('CH-Core AI 模型管理中心'); win.geometry('820x560')
+ search=tk.StringVar(); status=tk.StringVar(value='等待掃描'); records=[]; q=queue.Queue()
+ ttk.Label(win,text='本機模型清單（服務回報，不代表已載入）').pack(pady=6)
+ ttk.Entry(win,textvariable=search).pack(fill='x',padx=12)
+ tree=ttk.Treeview(win,columns=('provider','model','capability'),show='headings')
+ for key,label,width in [('provider','AI 引擎',130),('model','模型 ID',450),('capability','推測能力',180)]:
+  tree.heading(key,text=label); tree.column(key,width=width)
+ tree.pack(fill='both',expand=True,padx=12,pady=6)
+ def render(*args):
+  tree.delete(*tree.get_children())
+  term=search.get().strip().lower()
+  for record in records:
+   if term in ' '.join(record).lower(): tree.insert('','end',values=record)
+ search.trace_add('write',render)
+ def scan():
+  btn.configure(state='disabled'); status.set('正在掃描本機模型…')
+  def worker():
+   rows=[]; errors=[]
+   for module,name,port,path,capability in CH_PROVIDERS:
+    if path!='/v1/models': continue
+    try:
+     with urllib.request.urlopen('http://127.0.0.1:'+str(port)+path,timeout=3) as response: data=json.load(response)
+     for item in data['data']:
+      mid=str(item.get('id',''))
+      if not mid: continue
+      low=mid.lower()
+      kind='視覺（待驗證）' if any(x in low for x in ('vision','llava','-vl','minicpm-v','pixtral','internvl')) else '向量（待驗證）' if 'embed' in low else '未確認'
+      rows.append((name,mid,kind))
+    except Exception: errors.append(name)
+   q.put((rows,errors))
+  threading.Thread(target=worker,daemon=True).start()
+  def poll_models():
+   try: rows,errors=q.get_nowait()
+   except queue.Empty: win.after(200,poll_models); return
+   records[:]=rows; render(); btn.configure(state='normal')
+   status.set('找到 '+str(len(rows))+' 筆模型；未連線或查詢失敗：'+(', '.join(errors) or '無'))
+  win.after(200,poll_models)
+ def copy_id():
+  selection=tree.selection()
+  if selection:
+   win.clipboard_clear(); win.clipboard_append(tree.item(selection[0],'values')[1])
+ ttk.Label(win,textvariable=status,wraplength=780).pack(pady=6)
+ btn=ttk.Button(win,text='重新掃描模型',command=scan); btn.pack(pady=3)
+ ttk.Button(win,text='複製所選模型 ID',command=copy_id).pack(pady=3)
+ scan()
 def core_center():
  import threading,queue,urllib.request
  win=tk.Toplevel(root); win.title('CH-Core AI 核心管理'); win.geometry('790x480')
@@ -578,6 +625,7 @@ def core_center():
   win.after(200,poll_core)
  btn=ttk.Button(win,text='重新偵測 AI 引擎與 GPU',command=scan); btn.pack(pady=4)
  ttk.Label(win,text='服務可連線不代表模型已載入或生成能力已驗證。').pack(pady=4)
+ ttk.Button(win,text='AI 模型管理中心',command=model_center).pack(pady=4)
  ttk.Button(win,text='多媒體管理中心',command=multimedia_center).pack(pady=4)
  scan()
 def multimedia_center():
