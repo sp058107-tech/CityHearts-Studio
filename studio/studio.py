@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.8'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.9'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -371,12 +371,22 @@ def analyze_photo(automatic=False,generate=False):
  def worker(p):
   try:
    import urllib.request,base64,io
+   backend=selected_backend
+   if backend=='自動選擇':
+    backend='LM Studio'
+    for candidate,port in [('LM Studio',1234),('Ollama',11434),('llama.cpp',8081),('LocalAI',8080)]:
+     try:
+      with urllib.request.urlopen('http://127.0.0.1:'+str(port)+'/v1/models',timeout=2) as r: available=json.load(r)['data']
+      if any((m.get('id')==preferred_model if preferred_model else any(x in str(m.get('id','')).lower() for x in ('qwen2-vl','qwen2.5-vl','qwen3-vl','llava','minicpm-v','gemma-3','gemma3','internvl','pixtral','vision'))) for m in available):
+       backend=candidate; break
+     except Exception: continue
+    resultbox.put(('progress','自動選擇 AI 引擎：'+backend))
    from urllib.parse import urlsplit
    endpoints={'LM Studio':'http://127.0.0.1:1234/v1','Ollama':'http://127.0.0.1:11434/v1','llama.cpp':'http://127.0.0.1:8081/v1','LocalAI':'http://127.0.0.1:8080/v1','自訂本機 API':custom_endpoint}
-   endpoint=endpoints[selected_backend].rstrip('/')
+   endpoint=endpoints[backend].rstrip('/')
    parsed=urlsplit(endpoint)
    if parsed.scheme!='http' or parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.username or parsed.password or parsed.query or parsed.fragment: raise ValueError('僅允許本機 HTTP API 位址')
-   if selected_backend not in ('LM Studio','Ollama') and not preferred_model: raise ValueError('請填寫自訂服務的視覺模型 ID')
+   if backend not in ('LM Studio','Ollama') and not preferred_model and selected_backend!='自動選擇': raise ValueError('請填寫自訂服務的視覺模型 ID')
    import urllib.error
    cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
@@ -396,11 +406,11 @@ def analyze_photo(automatic=False,generate=False):
    resultbox.put(('progress','GPU 可用顯示記憶體：'+(str(vram)+' MiB' if vram else '未知')+'；Context '+str(context)))
    try: models=get_models()
    except (OSError,urllib.error.URLError):
-    if selected_backend=='Ollama':
+    if backend=='Ollama':
      ollama=shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs'/'Ollama'/'ollama.exe')
      subprocess.Popen([ollama,'serve'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
-    elif selected_backend=='LM Studio': command('server','start','--port','1234')
-    else: raise RuntimeError('請先啟動所選本機 AI 服務：'+selected_backend)
+    elif backend=='LM Studio': command('server','start','--port','1234')
+    else: raise RuntimeError('請先啟動所選本機 AI 服務：'+backend)
     for attempt in range(20):
      try: models=get_models(); break
      except (OSError,urllib.error.URLError): time.sleep(1)
@@ -411,7 +421,7 @@ def analyze_photo(automatic=False,generate=False):
    model=next((m['id'] for m in models if m.get('id')==preferred_model),None) if preferred_model else next((m['id'] for m in models if vision(m)),None)
    if preferred_model and not model: raise RuntimeError('找不到指定模型 ID：'+preferred_model)
    if not model:
-    if selected_backend!='LM Studio': raise RuntimeError('所選服務尚無相容視覺模型')
+    if backend!='LM Studio': raise RuntimeError('所選服務尚無相容視覺模型')
     if not cli: raise RuntimeError('找不到 LM Studio CLI，無法自動下載模型')
     resultbox.put(('download','需要下載 Qwen2.5-VL-3B 量化視覺模型，可能需要數 GB 磁碟空間及網路流量。'))
     if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
@@ -420,7 +430,7 @@ def analyze_photo(automatic=False,generate=False):
     models=get_models()
     model=next((m['id'] for m in models if vision(m)),None)
     if not model: raise RuntimeError('下載後尚未偵測到視覺模型，請確認 LM Studio 模型清單')
-   if cli and selected_backend=='LM Studio':
+   if cli and backend=='LM Studio':
     loaded=command('ps','--json')
     if model.lower() not in loaded.lower():
      command('load',model,'--context-length',str(context),timeout=180)
@@ -489,7 +499,7 @@ def analyze_photo(automatic=False,generate=False):
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
 tools={}
-ai_backend=tk.StringVar(value='LM Studio')
+ai_backend=tk.StringVar(value='自動選擇')
 ai_endpoint=tk.StringVar(value='http://127.0.0.1:8081/v1')
 ai_model=tk.StringVar(value='')
 ttk.Label(left,text='自訂本機 API 位址').pack(fill='x')
@@ -497,7 +507,7 @@ ttk.Entry(left,textvariable=ai_endpoint).pack(fill='x')
 ttk.Label(left,text='指定視覺模型 ID（選填）').pack(fill='x')
 ttk.Entry(left,textvariable=ai_model).pack(fill='x')
 ttk.Label(left,text='本機 AI 辨識服務').pack(fill='x')
-ttk.Combobox(left,textvariable=ai_backend,values=['LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',pady=2)
+ttk.Combobox(left,textvariable=ai_backend,values=['自動選擇','LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',pady=2)
 auto_blender=tk.BooleanVar(value=True)
 ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
