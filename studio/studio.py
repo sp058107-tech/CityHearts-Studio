@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.2'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.3'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -887,7 +887,9 @@ def analyze_photo(automatic=False,generate=False):
 
    appearance.clear(); appearance.update(new)
    if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
-   if auto: say('AI 已自動套用可見外觀預覽參數')
+   if auto:
+    say('AI 已自動套用可見外觀預覽參數')
+    auto_reference_search(new)
    else: status.set('已套用預覽參數，可開啟 3D 髮型預覽')
   except Exception as e: messagebox.showerror('套用失敗',str(e),parent=win)
  apply_btn=ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance,state='disabled'); apply_btn.pack(pady=5)
@@ -1180,7 +1182,7 @@ class ReferenceStore:
             rows=c.execute("SELECT * FROM assets WHERE category=?",(category,)) if category else c.execute("SELECT * FROM assets")
             return [dict(row) for row in rows]
 
-def search_commons(query, limit=10):
+def search_commons(query, limit=10, video=False):
     params={"action":"query","generator":"search","gsrsearch":query,"gsrnamespace":6,"gsrlimit":max(1,min(20,int(limit))),"prop":"imageinfo","iiprop":"url|mime|extmetadata","iiextmetadatafilter":"Artist|LicenseShortName|LicenseUrl","iiurlwidth":320,"format":"json"}
     req=Request("https://commons.wikimedia.org/w/api.php?"+urlencode(params),headers={"User-Agent":"CityHearts-Reference/0.1 (manual research; github.com/sp058107-tech/CityHearts-Studio)"})
     with urlopen(req,timeout=25) as response:
@@ -1188,10 +1190,56 @@ def search_commons(query, limit=10):
     results=[]
     for page in data.get("query",{}).get("pages",{}).values():
         for info in page.get("imageinfo",[]):
-            if info.get("mime") not in ("image/jpeg","image/png","image/webp"): continue
+            if info.get("mime") not in (("video/webm","video/mp4","video/ogg","application/ogg") if video else ("image/jpeg","image/png","image/webp")): continue
             meta=info.get("extmetadata",{})
             results.append({"title":page["title"],"source_url":info.get("descriptionurl",""),"asset_url":info.get("url",""),"thumbnail":info.get("thumburl",""),"creator":meta.get("Artist",{}).get("value",""),"license":meta.get("LicenseShortName",{}).get("value",""),"license_url":meta.get("LicenseUrl",{}).get("value",""),"review":"pending"})
     return results
+
+def auto_reference_search(data):
+ # Only generic, whitelisted appearance terms leave the local computer.
+ hair={'short':'short hair','long':'long hair'}.get(data.get('hair_style'),'human hairstyle')
+ top={'short_sleeve':'short sleeve shirt','long_sleeve':'long sleeve shirt','sleeveless':'sleeveless shirt'}.get(data.get('top_style'),'human clothing')
+ bottom={'pants':'trousers','shorts':'shorts','skirt':'skirt'}.get(data.get('bottom_style'),'clothing')
+ def worker():
+  import tempfile
+  from urllib.parse import urlparse
+  allowed={'cc0','cc0 1.0','public domain','public domain mark 1.0','pdm'}
+  try:
+   store=ReferenceStore(); count=0; clips=[]
+   for q in (hair,top,bottom,'human standing pose'):
+    try:
+     for item in search_commons(q,12):
+      if count>=12: break
+      if item['license'].strip().lower() not in allowed: continue
+      url=item['asset_url']; parsed=urlparse(url)
+      if parsed.scheme!='https' or parsed.hostname!='upload.wikimedia.org': continue
+      try:
+       with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.21.3 reference research'}),timeout=20) as resp:
+        if urlparse(resp.geturl()).hostname!='upload.wikimedia.org': continue
+        raw=resp.read(20*1024*1024+1)
+       if len(raw)>20*1024*1024: continue
+       with tempfile.TemporaryDirectory() as tmp:
+        p=Path(tmp)/'reference.img'; p.write_bytes(raw)
+        _,added=store.import_image(p,'網路參考',item['source_url'],item['creator'],item['license'])
+        count+=int(added)
+      except Exception: continue
+    except Exception as e: events.put(('log','參考搜尋失敗：'+str(e)))
+   for q in ('human walking filetype:video','human standing motion filetype:video'):
+    try:
+     for item in search_commons(q,12,video=True):
+      if item['license'].strip().lower() in allowed and urlparse(item['asset_url']).hostname=='upload.wikimedia.org': clips.append(item)
+    except Exception as e: events.put(('log','影片參考搜尋失敗：'+str(e)))
+   # Keep video links and provenance, not large media downloads.
+   dest=store.root/'video_references.json'
+   old=[]
+   if dest.exists():
+    try: old=json.loads(dest.read_text(encoding='utf-8'))
+    except Exception: pass
+   merged={x['asset_url']:x for x in old+clips if isinstance(x,dict) and x.get('asset_url')}
+   dest.write_text(json.dumps(list(merged.values()),ensure_ascii=False,indent=2),encoding='utf-8')
+   events.put(('log',f'AI 自動參考：新增圖片 {count} 張，影片來源 {len(clips)} 筆。'))
+  except Exception as e: events.put(('log','自動參考失敗：'+str(e)))
+ threading.Thread(target=worker,daemon=True).start()
 
 def reference_center():
  win=tk.Toplevel(root); win.title('CH-Reference 資源中心'); win.geometry('850x550')
@@ -1218,7 +1266,7 @@ def reference_center():
   if errors: messagebox.showwarning('部分圖片未匯入','\n'.join(errors[:10]),parent=win)
  ttk.Button(win,text='匯入本機參考圖片',command=add).pack(pady=4)
  ttk.Button(win,text='開啟本機資源資料夾',command=lambda:os.startfile(str(store.root))).pack(pady=4)
- ttk.Button(win,text='開啟 Commons 搜尋',command=lambda:webbrowser.open('https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image')).pack(pady=4)
+ ttk.Label(win,text='網路參考由 AI 自動搜尋').pack(pady=4)
  ttk.Label(win,text='本機匯入免審查；網路素材保留授權檢查。圖片儲存於本機。').pack(pady=4)
  refresh()
 ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
@@ -1248,10 +1296,8 @@ def body_quality():
 ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
 def generation_center():
  win=tk.Toplevel(root); win.title('CH-Core 自主創作中心'); win.geometry('700x560')
- query=tk.StringVar()
  win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
- ttk.Label(win,text='創作描述／公開參考搜尋關鍵字（例如：female portrait、古代建築）').pack(pady=6)
- ttk.Entry(win,textvariable=query).pack(fill='x',padx=16)
+ ttk.Label(win,text='AI 辨識後自動補充公開參考圖片及影片').pack(pady=6)
  report=tk.Text(win,height=12,wrap='word'); report.pack(fill='both',expand=True,padx=16,pady=6)
  results=queue.Queue()
  def poll_local():
@@ -1271,34 +1317,6 @@ def generation_center():
    else: report.insert('end',msg+'\n')
    report.see('end')
   win.after(150,poll_local)
- def search():
-  q=query.get().strip()
-  if not q:return
-  def worker():
-   import tempfile
-   from urllib.parse import urlparse
-   try:
-    store=ReferenceStore(); count=0; eligible=0; duplicates=0; failed=0
-    items=search_commons(q,20)
-    results.put('搜尋到 '+str(len(items))+' 張候選圖片。')
-    for item in items:
-     if item['license'].strip().lower() not in ('cc0','cc0 1.0','public domain','public domain mark 1.0','pdm'): continue
-     eligible+=1
-     url=item['asset_url']
-     if urlparse(url).scheme!='https' or urlparse(url).hostname!='upload.wikimedia.org': continue
-     with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.20.7 reference research'}),timeout=25) as resp:
-      if urlparse(resp.geturl()).hostname!='upload.wikimedia.org': continue
-      data=resp.read(20*1024*1024+1)
-     if len(data)>20*1024*1024: continue
-     with tempfile.TemporaryDirectory() as tmp:
-      p=Path(tmp)/'reference.img'; p.write_bytes(data)
-      _,added=store.import_image(p,'網路參考',item['source_url'],item['creator'],item['license'])
-      count+=int(added); duplicates+=int(not added)
-     results.put(item['title']+' | '+item['license'])
-    results.put(f'搜尋完成：候選 {len(items)}、符合授權 {eligible}、新增 {count}、重複 {duplicates}。')
-    if not eligible: results.put('沒有符合 CC0／公有領域的結果。請改用具體英文關鍵字，例如 female portrait 或 human anatomy。')
-   except Exception as e: results.put('搜尋失敗：'+str(e))
-  threading.Thread(target=worker,daemon=True).start()
  def video():
   path=filedialog.askopenfilename(parent=win,filetypes=[('影片','*.mp4 *.mov *.avi *.mkv *.webm')])
   if not path:return
@@ -1345,7 +1363,7 @@ def generation_center():
   threading.Thread(target=worker,daemon=True).start()
  def photo_create():
   if choose(): run()
- for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('搜尋並下載 CC0／公有領域參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
+ for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
   ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
  ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
  ttk.Button(win,text='關閉（ESC）',command=win.destroy).pack(pady=4)
