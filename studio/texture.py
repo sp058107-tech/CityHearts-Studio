@@ -23,6 +23,15 @@ def bake(mesh, photo, v, f, detector):
     # Planar UV atlas: front projection and neutral skin for hidden surfaces.
     lo=v[:,:2].min(0); extent=np.maximum(np.ptp(v[:,:2],axis=0),1e-8); uv=(v[:,:2]-lo)/extent
     N=1024; xx,yy=np.meshgrid(np.linspace(0,1,N),np.linspace(1,0,N)); coords=np.stack([xx*extent[0]+lo[0],yy*extent[1]+lo[1],np.ones_like(xx)],-1)@coef
+    # Smooth local correction of five landmark residuals in image space.
+    residual=target-A@coef
+    correction=np.zeros_like(coords); weights=np.zeros(coords.shape[:2])
+    sigma=max(float(span)*.22,2.)
+    for anchor,delta in zip(A@coef,residual):
+        weight=np.exp(-np.sum((coords-anchor)**2,axis=-1)/(2*sigma*sigma))
+        correction+=weight[...,None]*delta
+        weights+=weight
+    coords+=correction/np.maximum(weights[...,None],1.)
     sampled=cv2.remap(rgb,coords[:,:,0].astype('float32'),coords[:,:,1].astype('float32'),cv2.INTER_LINEAR,borderMode=cv2.BORDER_REPLICATE)
     # Use dense facial landmarks when available, otherwise projected MICA contour.
     x1,y1,x2,y2=face.bbox; span=max(float(span),1.)
@@ -30,7 +39,7 @@ def bake(mesh, photo, v, f, detector):
     pts=np.asarray(landmarks)[:,:2] if landmarks is not None and np.asarray(landmarks).shape[0]==68 else np.c_[k[:,:2],np.ones(68)]@coef
     # Inset jaw contour to avoid hair and earrings; extend brows toward forehead.
     center=target.mean(0); jaw=pts[:17]*.88+center*.12
-    brow=pts[17:27].copy(); brow[:,1]-=.40*span
+    brow=pts[17:27].copy(); brow[:,1]-=.12*span
     hull=cv2.convexHull(np.rint(np.vstack([jaw,brow])).astype(np.int32))
     mask=np.zeros(rgb.shape[:2],np.uint8); cv2.fillConvexPoly(mask,hull,255)
     dist=cv2.distanceTransform(mask,cv2.DIST_L2,5)
