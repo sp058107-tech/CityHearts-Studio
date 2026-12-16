@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.10'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.11'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -619,6 +619,20 @@ def core_tasks():
   flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
   entry=next(p for p in CH_PROVIDERS if p[1]==name)
   _,_,port,path,_=entry
+  if task=='一鍵啟動與檢查':
+   try: events.put('GPU：'+execute(name,'GPU 資源檢查'))
+   except Exception as e: events.put('GPU 查詢失敗：'+str(e))
+   for _,n,p,h,_ in CH_PROVIDERS:
+    if h!='/v1/models': continue
+    try:
+     result=probe(n,p,h); events.put('已找到：'+result); return result+'；模型能力仍需確認'
+    except Exception: pass
+   for n in ('LM Studio','Ollama'):
+    try:
+     events.put('嘗試啟動 '+n)
+     return execute(n,'啟動服務')+'；模型能力仍需確認'
+    except Exception as e: events.put(n+' 啟動失敗：'+str(e))
+   raise RuntimeError('沒有可用 AI 服務，請確認已安裝 LM Studio 或 Ollama')
   if task=='GPU 資源檢查':
    result=subprocess.run(['nvidia-smi','--query-gpu=name,memory.total,memory.free','--format=csv,noheader'],capture_output=True,text=True,timeout=10,creationflags=flags)
    if result.returncode: raise RuntimeError(result.stderr or 'GPU 查詢失敗')
@@ -671,6 +685,10 @@ def core_tasks():
   running=True; threading.Thread(target=worker,daemon=True).start(); win.after(200,poll_tasks)
  def enqueue():
   jobs.put((provider.get(),action.get())); log.insert('end','已排入任務'+chr(10)); start()
+ def one_click():
+  if running or not jobs.empty(): return
+  jobs.put(('LM Studio','一鍵啟動與檢查')); log.insert('end','開始一鍵啟動與檢查'+chr(10)); start()
+ ttk.Button(win,text='一鍵啟動與檢查',command=one_click).pack(fill='x',padx=12,pady=6)
  ttk.Button(win,text='加入任務佇列',command=enqueue).pack(pady=4)
  ttk.Label(win,text='此佇列僅管理診斷及啟動任務，不會控制其他生成視窗的 GPU 使用。',wraplength=700).pack(pady=4)
 def core_center():
