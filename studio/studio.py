@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.40'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.18.3'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -273,16 +273,28 @@ if style:
    phi=2*math.pi*k/segments
    front=max(0,-math.sin(phi))
    limit=1.85-1.22*front**2
-   theta=.012+t*limit
+   theta=.001+t*limit
    x=mid.x+w*.515*math.sin(theta)*math.cos(phi)
    y=mid.y+(hi.y-lo.y)*.53*math.sin(theta)*math.sin(phi)
    z=mid.z+h*.525*math.cos(theta)
+   # Cast from outside toward the head center to keep the cap above the scalp.
+   direction=Vector((x-mid.x,y-mid.y,z-mid.z))
+   if direction.length>1e-8:
+    direction.normalize()
+    hit,_,_,_=bvh.ray_cast(mid+direction*h*3,-direction)
+    if hit is not None:
+     distance=(hit-mid).dot(direction)+w*.035
+     if distance>Vector((x-mid.x,y-mid.y,z-mid.z)).length:
+      x,y,z=mid+direction*distance
    if style=='long':
     drop=max(0,(t-.65)/.35)**2*h*.55*(1-front)**2
     z-=drop
    wave=math.sin(phi*19+t*4)*w*.009*t
    x+=wave*math.cos(phi); y+=wave*math.sin(phi)
+   if t>.55 and front<.55:
+    x=mid.x+(x-mid.x)*1.12; y=mid.y+(y-mid.y)*1.10
    verts.append((x,y,z))
+ faces.append(tuple(reversed(range(segments))))
  for j in range(rings):
   for k in range(segments):
    n=(k+1)%segments; faces.append((j*segments+k,j*segments+n,(j+1)*segments+n,(j+1)*segments+k))
@@ -326,8 +338,8 @@ if '--full-body' in sys.argv:
  shoulder=float(params.get('shoulder_cm',40))/40; hip=float(params.get('hip_cm',36))/36
  arm=float(params.get('arm_ratio',1))
  # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
- rings_mesh('Neck transition',[(-.36,0,0,.29,.27),(-.22,0,0,.24,.23),(-.06,0,0,.22,.22),(.12,0,0,.24,.24)],skin)
- rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.36,0,0,.48,.28),(-.30,0,0,.27,.24)],top)
+ rings_mesh('Neck transition',[(-.23,0,0,.29,.27),(-.10,0,0,.24,.23),(.02,0,0,.23,.22),(.15,0,0,.25,.24)],skin)
+ rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.29,0,0,.48,.28),(-.17,0,0,.28,.25)],top)
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
   x=side*.85*shoulder
