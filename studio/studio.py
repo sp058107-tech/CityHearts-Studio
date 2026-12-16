@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.16'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.17'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -419,8 +419,14 @@ def analyze_photo(automatic=False,generate=False):
  started=[0.0]; percent=[None]; phase=['等待辨識']; active=[False]
  def tick():
   if active[0]:
-   elapsed=int(time.monotonic()-started[0])
-   progress_text.set(phase[0]+(' ｜ '+str(percent[0])+'%' if percent[0] is not None else '')+f' ｜ {elapsed//60:02d}:{elapsed%60:02d}')
+   elapsed=time.monotonic()-started[0]
+   n=percent[0]
+   remaining='正在估算…'
+   if n is not None and n>=100: remaining='00:00'
+   elif n is not None and n>0 and elapsed>=2:
+    seconds=int(elapsed*(100-n)/n)
+    remaining=f'{seconds//60:02d}:{seconds%60:02d}'
+   progress_text.set(phase[0]+(' ｜ '+str(n)+'%' if n is not None else '')+' ｜ 預估剩餘時間：'+remaining)
   win.after(500,tick)
  win.after(500,tick)
  resultbox=queue.Queue(); source_photo=photo
@@ -540,7 +546,7 @@ def analyze_photo(automatic=False,generate=False):
    percent[0]=val; progress_bar.stop(); progress_bar.configure(mode='determinate',value=val)
    win.after(20,check_result); return
   if kind=='progress':
-   phase[0]=val; percent[0]=None; progress_bar.stop(); progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
+   started[0]=time.monotonic(); phase[0]=val; percent[0]=None; progress_bar.stop(); progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
    output.delete('1.0','end'); output.insert('end',val)
    win.after(200,check_result); return
   active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
