@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.3'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.4'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -374,15 +374,15 @@ if '--full-body' in sys.argv and body_path:
  import os
  if os.path.isfile(body_path):
   old=set(bpy.context.scene.objects)
-  bpy.ops.wm.obj_import(filepath=body_path,forward_axis='NEGATIVE_Z',up_axis='Y')
+  bpy.ops.wm.obj_import(filepath=body_path,forward_axis='NEGATIVE_Y' if params.get('body_axis')=='Z' else 'NEGATIVE_Z',up_axis=params.get('body_axis','Y'))
   imported=[o for o in bpy.context.scene.objects if o not in old and o.type=='MESH']
   if imported:
    for o in old:
     if o not in objs and not o.name.startswith('Hair_'): bpy.data.objects.remove(o,do_unlink=True)
    pp=[o.matrix_world @ Vector(c) for o in imported for c in o.bound_box]
    low=Vector(tuple(min(v[i] for v in pp) for i in range(3))); high=Vector(tuple(max(v[i] for v in pp) for i in range(3)))
-   scale=(h*5.3)/max(high.z-low.z,1e-8)
-   tr=Matrix.Translation(Vector((mid.x,mid.y,lo.z+h*.12))) @ Matrix.Scale(scale,4) @ Matrix.Translation(Vector((-(low.x+high.x)/2,-(low.y+high.y)/2,-high.z)))
+   scale=(h*5.3)*float(params.get('body_scale',1))/max(high.z-low.z,1e-8)
+   tr=Matrix.Translation(Vector((mid.x,mid.y+h*float(params.get('body_depth',0)),lo.z+h*float(params.get('body_neck',.12))))) @ Matrix.Scale(scale,4) @ Matrix.Translation(Vector((-(low.x+high.x)/2,-(low.y+high.y)/2,-high.z)))
    for o in imported:
     o.matrix_world=tr @ o.matrix_world
     for poly in o.data.polygons: poly.use_smooth=True
@@ -533,7 +533,18 @@ for screen in bpy.data.screens:
  ttk.Button(controls,text='選擇女性人體 OBJ',command=lambda:choose_base_body('女性')).pack(pady=4)
  ttk.Button(controls,text='選擇男性人體 OBJ',command=lambda:choose_base_body('男性')).pack(pady=4)
  ttk.Button(controls,text='使用內建實驗人體',command=lambda:appearance.pop('base_body_obj',None)).pack(pady=4)
+ axis=tk.StringVar(value=appearance.get('body_axis','Y'))
+ ttk.Label(controls,text='外部人體向上軸').pack()
+ ttk.Combobox(controls,textvariable=axis,values=['Y','Z'],state='readonly',width=8).pack()
+ adjustments={}
+ for key,label,default,low,high in [('body_scale','外部人體相對尺寸',1,.75,1.25),('body_neck','頸部垂直接合',.12,-.5,.5),('body_depth','頸部前後接合',0,-.5,.5)]:
+  var=tk.DoubleVar(value=appearance.get(key,default)); adjustments[key]=var
+  ttk.Label(controls,text=label).pack()
+  ttk.Scale(controls,from_=low,to=high,variable=var).pack(fill='x')
+
  def preview_character():
+  appearance['body_axis']=axis.get()
+  appearance.update({k:v.get() for k,v in adjustments.items()})
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
