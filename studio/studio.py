@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.19'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.20'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -410,9 +410,18 @@ def analyze_photo(automatic=False,generate=False):
  global busy
  if photo is None: messagebox.showwarning('提示','請先匯入人物照片'); return
  if busy: messagebox.showwarning('提示','請等待目前工作完成'); return
- win=tk.Toplevel(root); win.title('AI 照片辨識'); win.geometry('650x580')
+ previous=getattr(root,'vision_window',None)
+ if previous is not None and previous.winfo_exists():
+  if getattr(previous,'vision_active',False):
+   previous.lift(); previous.focus_set(); return
+  previous.destroy()
+ win=tk.Toplevel(root); root.vision_window=win; win.vision_active=False
+ win.title('AI 照片辨識'); win.geometry('650x680'); win.minsize(480,420)
  ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
- output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
+ report_frame=ttk.Frame(win); report_frame.pack(fill='both',expand=True,padx=8,pady=8)
+ output=tk.Text(report_frame,wrap='word',height=12)
+ report_scroll=ttk.Scrollbar(report_frame,orient='vertical',command=output.yview); report_scroll.pack(side='right',fill='y')
+ output.configure(yscrollcommand=report_scroll.set); output.pack(side='left',fill='both',expand=True)
  progress_text=tk.StringVar(value='等待辨識')
  ttk.Label(win,textvariable=progress_text).pack(fill='x',padx=8)
  progress_bar=ttk.Progressbar(win,mode='indeterminate',maximum=100); progress_bar.pack(fill='x',padx=8,pady=4)
@@ -579,7 +588,7 @@ def analyze_photo(automatic=False,generate=False):
    started[0]=time.monotonic(); phase[0]=val; percent[0]=None; progress_bar.stop(); progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
    output.delete('1.0','end'); output.insert('end',val)
    win.after(200,check_result); return
-  active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
+  win.vision_active=False; active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
   if kind=='ok':
    try: report_data[0]=parse_report(val); show_report(report_data[0])
    except Exception: kind='error'; val='辨識結果格式不完整，請重新辨識'; progress_text.set('辨識失敗'); progress_bar.configure(value=0)
@@ -591,11 +600,11 @@ def analyze_photo(automatic=False,generate=False):
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
-    if not messagebox.askyesno('AI 辨識失敗','請查看辨識視窗中的詳細錯誤。\n是否先略過外觀辨識，繼續 MICA 人臉及貼圖生成？',parent=win): return
-    appearance.clear(); generate_face(); return
+    output.insert('end','\n\n已略過外觀辨識，繼續生成 MICA 人臉及貼圖。'); appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
-  report_data[0]=None
+  if win.vision_active: return
+  win.vision_active=True; report_data[0]=None
   active[0]=True; started[0]=time.monotonic(); percent[0]=None; phase[0]='正在辨識'; progress_bar.configure(mode='indeterminate'); progress_bar.start(12)
   start.configure(state='disabled'); apply_btn.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
