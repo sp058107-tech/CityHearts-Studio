@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.8'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.0'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1271,8 +1271,8 @@ def generation_center():
    from urllib.parse import urlparse
    try:
     store=ReferenceStore(); count=0
-    for item in search_commons(q,8):
-     if item['license'].strip().lower() not in ('cc0','cc0 1.0','public domain','cc by 4.0','cc by-sa 4.0'): continue
+    for item in search_commons(q+' (filetype:bitmap)',20):
+     if item['license'].strip().lower() not in ('cc0','cc0 1.0','public domain','public domain mark 1.0','pdm'): continue
      url=item['asset_url']
      if urlparse(url).scheme!='https' or urlparse(url).hostname!='upload.wikimedia.org': continue
      with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.20.7 reference research'}),timeout=25) as resp:
@@ -1292,7 +1292,17 @@ def generation_center():
   if not path:return
   def worker():
    try:
-    import cv2, tempfile
+    import tempfile
+    try:
+     import cv2
+    except ImportError:
+     results.put('缺少 OpenCV，正在自動安裝相容套件。')
+     proc=subprocess.run([sys.executable,'-m','pip','install','--disable-pip-version-check','--index-url','https://pypi.org/simple','--only-binary=:all:','opencv-python==4.10.0.84','--no-deps'],capture_output=True,text=True,timeout=300,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+     if proc.returncode: raise RuntimeError('OpenCV 安裝失敗：'+proc.stderr[-1500:])
+     import importlib
+     importlib.invalidate_caches()
+     import cv2
+     results.put('OpenCV 已安裝並成功載入。')
     cap=cv2.VideoCapture(path)
     try:
      n=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -1323,7 +1333,7 @@ def generation_center():
   threading.Thread(target=worker,daemon=True).start()
  def photo_create():
   if choose(): run()
- for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('搜尋並下載公開授權參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
+ for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('搜尋並下載 CC0／公有領域參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
   ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
  ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
  poll_local()
