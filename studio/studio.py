@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.3'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.4'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -66,6 +66,7 @@ def motion(e):
 def wheel(e):
  global zoom; zoom=max(.25,min(5,zoom*(1.12 if e.delta>0 else .89))); schedule()
 canvas.bind('<Configure>',schedule); canvas.bind('<ButtonRelease-1>',release); canvas.bind('<Button-1>',down); canvas.bind('<B1-Motion>',motion); canvas.bind('<MouseWheel>',wheel)
+auto_preview_pending=False
 def run():
  if busy:return
  if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
@@ -86,19 +87,25 @@ def generate_face():
   except Exception as e:events.put(('log',str(e)));events.put(('done',''))
  threading.Thread(target=worker,daemon=True).start()
 def poll():
- global busy
+ global busy,auto_preview_pending
  while not events.empty():
   kind,val=events.get()
   if kind=='log':say(val)
   elif kind=='texture':
    global colors,textured,cached_colors
    busy=False; textured,colors,err=val; cached_colors=colors; status.set('柔邊臉部貼圖完成（實驗版）'); say(f'對齊誤差 {err:.1f} px；已輸出 {textured}'); draw()
+   if auto_preview_pending:
+    auto_preview_pending=False
+    if auto_blender.get() and tools.get('Blender'):
+     try: eye_preview(True,appearance.get('hair_style'),preserve_texture=True)
+     except Exception as e: say('Blender 預覽失敗：'+str(e))
+    elif auto_blender.get(): say('未偵測到 Blender，已保留內建模型預覽')
   elif kind=='texture_error':
-   busy=False; status.set('貼圖失敗'); say(val)
+   busy=False; auto_preview_pending=False; status.set('貼圖失敗'); say(val)
   else:
    busy=False
    if val:load(Path(val)); texture_run()
-   else:status.set('生成失敗，請查看下方紀錄')
+   else: auto_preview_pending=False; status.set('生成失敗，請查看下方紀錄')
  root.after(100,poll)
 def texture_run():
  global busy
@@ -162,7 +169,7 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
-def eye_preview(brows=False, hairstyle=None):
+def eye_preview(brows=False, hairstyle=None,preserve_texture=False):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
  if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
@@ -242,7 +249,7 @@ for screen in bpy.data.screens:
   if area.type=='VIEW_3D':
    sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') else []))
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else []))
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -349,7 +356,7 @@ def analyze_photo(automatic=False,generate=False):
    resultbox.put(('ok',answer))
   except Exception as e: resultbox.put(('error',str(e)))
  def check_result():
-  global busy
+  global busy,auto_preview_pending
   if not win.winfo_exists(): return
   try: kind,val=resultbox.get_nowait()
   except queue.Empty: win.after(200,check_result); return
@@ -360,7 +367,7 @@ def analyze_photo(automatic=False,generate=False):
    finished[0]=True; busy=False
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
    if kind!='ok': status.set('AI 辨識失敗，生成已停止'); return
-   say('AI 辨識完成，開始 MICA 人臉生成'); generate_face()
+   say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
   start.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
@@ -392,6 +399,8 @@ def analyze_photo(automatic=False,generate=False):
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
 tools={}
+auto_blender=tk.BooleanVar(value=True)
+ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
