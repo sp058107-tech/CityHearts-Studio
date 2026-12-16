@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.24'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.25'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -223,7 +223,7 @@ white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',rgb(params['iris_color'][1:]) i
 for side in (() if '--full-body' in sys.argv else (-1,1)):
  name='L' if side<0 else 'R'
  r=w*.075*params.get('eye_size',1)
- pos=Vector((mid.x+side*w*.16,lo.y+r*.9,mid.z+h*.12))
+ pos=Vector((mid.x+side*w*.16,lo.y+r*1.65,mid.z+h*.12))
  bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r,location=pos)
  eye=bpy.context.object; eye.name='Eye_'+name; eye.data.materials.append(white)
  for poly in eye.data.polygons: poly.use_smooth=True
@@ -231,7 +231,7 @@ for side in (() if '--full-body' in sys.argv else (-1,1)):
   bpy.ops.mesh.primitive_uv_sphere_add(segments=32,ring_count=16,radius=r*ratio,location=pos+Vector((0,-r*offset,0)))
   o=bpy.context.object; o.name=label+'_'+name; o.scale.y=.18; o.data.materials.append(material); o.parent=eye; o.matrix_parent_inverse=eye.matrix_world.inverted()
   for poly in o.data.polygons: poly.use_smooth=True
-if brows and '--full-body' not in sys.argv:
+if brows and not style and '--full-body' not in sys.argv:
  import math
  hair=mat('Brow and lash',rgb(params['brow_color'][1:]) if params.get('brow_color') else (.055,.035,.025))
  def strand(name,points,radius):
@@ -249,27 +249,36 @@ if brows and '--full-body' not in sys.argv:
   for i in range(17):
    t=i/16; dx=(t-.5)*r*1.8; zz=z+math.sqrt(max(0,r*r-dx*dx))*.72
    strand('Lash_'+label+'_'+str(i),[(x+dx,y,zz),(x+dx*1.1,y-r*.15,zz+r*.12),(x+dx*1.2,y-r*.22,zz+r*.25)],r*.012)
-if skin_rgb:
+if skin_rgb and not any(m and m.use_nodes and any(n.type=='TEX_IMAGE' for n in m.node_tree.nodes) for o in objs for m in o.data.materials):
  skin=mat('Estimated visible skin',rgb(skin_rgb))
  for o in objs:
   o.data.materials.clear(); o.data.materials.append(skin)
-if style and '--full-body' not in sys.argv:
+if style:
  import math
  hm=mat('Hair',rgb(hair_rgb) if hair_rgb else (.055,.035,.025))
- cu=bpy.data.curves.new('Hair strands','CURVE'); cu.dimensions='3D'; cu.bevel_depth=w*.006; cu.bevel_resolution=2; cu.materials.append(hm)
- for j in range(20):
-  theta=.18+j/19*1.35
-  for k in range(32):
-   phi=2*math.pi*k/32
-   x=mid.x+w*.49*math.sin(theta)*math.cos(phi)
-   y=mid.y+(hi.y-lo.y)*.49*math.sin(theta)*math.sin(phi)
-   z=mid.z+h*.53*math.cos(theta)
-   length=h*(.18 if style=='short' else .65)
-   if math.sin(phi)<-.35: length=h*.10
-   pts=[(x,y,z),(x*0.15+mid.x*.85+(x-mid.x)*.9,y,z-length*.35),(x,y+h*.04,z-length)]
-   sp=cu.splines.new('POLY'); sp.points.add(2)
-   for q,p in zip(sp.points,pts): q.co=(*p,1)
- ob=bpy.data.objects.new('Hair_'+style,cu); bpy.context.collection.objects.link(ob)
+ # Continuous scalp shell with a raised front hairline and longer sides/back.
+ verts=[]; faces=[]; rings=32; segments=96
+ for j in range(rings+1):
+  t=j/rings
+  for k in range(segments):
+   phi=2*math.pi*k/segments
+   front=max(0,-math.sin(phi))
+   limit=1.95-.95*front**4
+   theta=.012+t*limit
+   x=mid.x+w*.515*math.sin(theta)*math.cos(phi)
+   y=mid.y+(hi.y-lo.y)*.53*math.sin(theta)*math.sin(phi)
+   z=mid.z+h*.525*math.cos(theta)
+   if style=='long':
+    drop=max(0,(t-.65)/.35)**2*h*.65*(1-front**4)
+    z-=drop
+   verts.append((x,y,z))
+ for j in range(rings):
+  for k in range(segments):
+   n=(k+1)%segments; faces.append((j*segments+k,j*segments+n,(j+1)*segments+n,(j+1)*segments+k))
+ me=bpy.data.meshes.new('Hair shell'); me.from_pydata(verts,[],faces); me.update()
+ ob=bpy.data.objects.new('Hair_'+style,me); bpy.context.collection.objects.link(ob); me.materials.append(hm)
+ for poly in me.polygons: poly.use_smooth=True
+ mod=ob.modifiers.new('Hair thickness','SOLIDIFY'); mod.thickness=w*.012
 if '--full-body' in sys.argv:
  skin=mat('Body skin estimate',rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33))
  top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38))
