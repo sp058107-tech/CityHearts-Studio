@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.2'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.3'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -593,7 +593,7 @@ def analyze_photo(automatic=False,generate=False):
   report=getattr(root,'vision_window',None)
   if report is win and win.winfo_exists():
    return escape_report(event)
- root.bind('<Escape>',escape_from_main)
+ # Main window remains open on Escape.
  def worker(p):
   try:
    import urllib.request,base64,io
@@ -1158,6 +1158,17 @@ ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",pa
 for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('開啟混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('開啟 LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]: ttk.Button(left,text=label,command=fn).pack(fill='x',pady=2)
 from updater import show as show_update
 ttk.Button(bar,text="更新中心",command=lambda:show_update(root,base,lambda:busy)).pack(side="right",padx=5)
+def close_child_escape(event):
+ try:
+  win=event.widget.winfo_toplevel()
+  if win is root: return
+  if not isinstance(win,tk.Toplevel): return
+  handler=win.protocol('WM_DELETE_WINDOW')
+  if handler: win.tk.call(handler)
+  else: win.destroy()
+  return 'break'
+ except tk.TclError: return 'break'
+root.bind_class('Toplevel','<Escape>',close_child_escape,add='+')
 root.after(100,detect)
 root.protocol('WM_DELETE_WINDOW',root.destroy)
 poll(); root.mainloop()
