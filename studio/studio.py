@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.7'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1240,12 +1240,73 @@ def body_quality():
  ttk.Button(win,text='選擇 OBJ 並檢查',command=inspect).pack(pady=6)
 ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
 def generation_center():
- win=tk.Toplevel(root); win.title('CH-Core 人物生成工作流程'); win.geometry('620x440')
- ttk.Label(win,text='人物生成工作流程（實驗版）').pack(pady=10)
- for label,fn in [('1. 管理多視角參考照片',reference_center),('2. 匯入主要人臉照片',choose),('3. AI 辨識及人臉生成',run),('4. 人體、Morph、骨架與動畫',body_editor),('5. 檢查 OBJ 網格',body_quality)]:
-  ttk.Button(win,text=label,command=fn).pack(fill='x',padx=24,pady=6)
- ttk.Label(win,text='多視角目前僅分類管理；人體需外部 OBJ。動畫需啟用實驗骨架。',wraplength=550).pack(pady=8)
- ttk.Button(win,text='關閉',command=win.destroy).pack()
+ win=tk.Toplevel(root); win.title('CH-Core 自主創作中心'); win.geometry('700x560')
+ query=tk.StringVar()
+ ttk.Label(win,text='創作描述／公開參考搜尋關鍵字').pack(pady=6)
+ ttk.Entry(win,textvariable=query).pack(fill='x',padx=16)
+ report=tk.Text(win,height=12,wrap='word'); report.pack(fill='both',expand=True,padx=16,pady=6)
+ results=queue.Queue()
+ def poll_local():
+  if not win.winfo_exists(): return
+  while not results.empty():
+   msg=results.get(); report.insert('end',msg+'\n'); report.see('end')
+  win.after(150,poll_local)
+ def search():
+  q=query.get().strip()
+  if not q:return
+  def worker():
+   import tempfile
+   from urllib.parse import urlparse
+   try:
+    store=ReferenceStore(); count=0
+    for item in search_commons(q,8):
+     if item['license'].strip().lower() not in ('cc0','cc0 1.0','public domain','cc by 4.0','cc by-sa 4.0'): continue
+     url=item['asset_url']
+     if urlparse(url).scheme!='https' or urlparse(url).hostname!='upload.wikimedia.org': continue
+     with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.20.7 reference research'}),timeout=25) as resp:
+      if urlparse(resp.geturl()).hostname!='upload.wikimedia.org': continue
+      data=resp.read(20*1024*1024+1)
+     if len(data)>20*1024*1024: continue
+     with tempfile.TemporaryDirectory() as tmp:
+      p=Path(tmp)/'reference.img'; p.write_bytes(data)
+      _,added=store.import_image(p,'網路參考',item['source_url'],item['creator'],item['license'])
+      count+=int(added)
+     results.put(item['title']+' | '+item['license'])
+    results.put('搜尋完成，新增 '+str(count)+' 張；授權仍需審查。')
+   except Exception as e: results.put('搜尋失敗：'+str(e))
+  threading.Thread(target=worker,daemon=True).start()
+ def video():
+  path=filedialog.askopenfilename(parent=win,filetypes=[('影片','*.mp4 *.mov *.avi *.mkv *.webm')])
+  if not path:return
+  def worker():
+   try:
+    import cv2, tempfile
+    cap=cv2.VideoCapture(path)
+    try:
+     n=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+     if n<1: raise ValueError('無法讀取影片影格')
+     store=ReferenceStore(); count=0
+     with tempfile.TemporaryDirectory() as tmp:
+      for i in range(12):
+       cap.set(cv2.CAP_PROP_POS_FRAMES,int((n-1)*i/11))
+       ok,frame=cap.read()
+       if not ok:continue
+       p=Path(tmp)/(str(i)+'.jpg')
+       Image.fromarray(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)).save(p)
+       _,added=store.import_image(p,'影片影格',Path(path).name)
+       count+=int(added)
+     results.put('已擷取 '+str(count)+' 張本機參考影格；尚未進行多視角融合。')
+    finally: cap.release()
+   except ImportError: results.put('目前 Python 缺少 OpenCV，影片功能未啟用。')
+   except Exception as e: results.put('影片讀取失敗：'+str(e))
+  threading.Thread(target=worker,daemon=True).start()
+ def photo_create():
+  choose()
+  if photo is not None: run()
+ for label,fn in [('照片創作',photo_create),('影片擷取參考影格',video),('搜尋並下載公開授權參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
+  ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
+ ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
+ poll_local()
 ttk.Button(left,text='CH-Core 人物生成工作流程',command=generation_center).pack(fill='x',pady=2)
 
 
