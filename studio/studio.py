@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.32'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.40'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -263,7 +263,8 @@ if skin_rgb and not any(m and m.use_nodes and any(n.type=='TEX_IMAGE' for n in m
   o.data.materials.clear(); o.data.materials.append(skin)
 if style:
  import math
- hm=mat('Hair',rgb(hair_rgb) if hair_rgb else (.055,.035,.025))
+ hc=rgb(hair_rgb) if hair_rgb else (.055,.035,.025)
+ hm=mat('Hair',tuple(c*.45 for c in hc))
  # Continuous scalp shell with a raised front hairline and longer sides/back.
  verts=[]; faces=[]; rings=32; segments=96
  for j in range(rings+1):
@@ -271,13 +272,13 @@ if style:
   for k in range(segments):
    phi=2*math.pi*k/segments
    front=max(0,-math.sin(phi))
-   limit=1.95-.95*front**4
+   limit=1.85-1.22*front**2
    theta=.012+t*limit
    x=mid.x+w*.515*math.sin(theta)*math.cos(phi)
    y=mid.y+(hi.y-lo.y)*.53*math.sin(theta)*math.sin(phi)
    z=mid.z+h*.525*math.cos(theta)
    if style=='long':
-    drop=max(0,(t-.65)/.35)**2*h*.65*(1-front**4)
+    drop=max(0,(t-.65)/.35)**2*h*.55*(1-front)**2
     z-=drop
    wave=math.sin(phi*19+t*4)*w*.009*t
    x+=wave*math.cos(phi); y+=wave*math.sin(phi)
@@ -290,7 +291,14 @@ if style:
  for poly in me.polygons: poly.use_smooth=True
  mod=ob.modifiers.new('Hair thickness','SOLIDIFY'); mod.thickness=w*.012
 if '--full-body' in sys.argv:
- skin=mat('Body skin estimate',rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33))
+ skin_color=rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33)
+ for o in objs:
+  for m in o.data.materials:
+   if m and m.use_nodes:
+    for n in m.node_tree.nodes:
+     if n.type=='TEX_IMAGE' and n.image and n.image.size[0]>8:
+      skin_color=tuple(n.image.pixels[(int(n.image.size[0])*2+2)*4:(int(n.image.size[0])*2+2)*4+3])
+ skin=mat('Body skin estimate',skin_color)
  top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38))
  bottom=mat('Bottom fabric',rgb(params['bottom_color'][1:]) if params.get('bottom_color') else (.15,.17,.2))
  def ell(name,x,y,z,sx,sy,sz,material):
@@ -300,17 +308,33 @@ if '--full-body' in sys.argv:
   if name=='Hip garment': o.scale.x*=float(params.get('hip_cm',36))/36
   if name in ('Upper arm','Forearm'): o.scale.x*=float(params.get('arm_ratio',1)); o.scale.y*=float(params.get('arm_ratio',1)); o.location.x*=float(params.get('shoulder_cm',40))/40
   for poly in o.data.polygons: poly.use_smooth=True
- ell('Neck',0,0,-.12,.30,.30,.36,skin)
- ell('Torso garment',0,0,-1.05,.90,.48,1.02,top)
+ ell('Neck',0,0,-.08,.25,.26,.30,skin)
+ # Ring-based torso with distinct shoulders, waist and hips.
+ def rings_mesh(name,sections,material):
+  import math
+  vs=[]; fs=[]; n=64
+  for z,rx,ry in sections:
+   for i in range(n):
+    a=2*math.pi*i/n; vs.append((mid.x+rx*w*math.cos(a),mid.y+ry*w*math.sin(a),lo.z+z*h))
+  for j in range(len(sections)-1):
+   for i in range(n): fs.append((j*n+i,j*n+(i+1)%n,(j+1)*n+(i+1)%n,(j+1)*n+i))
+  fs.extend([tuple(reversed(range(n))),tuple(range((len(sections)-1)*n,len(sections)*n))])
+  me=bpy.data.meshes.new(name); me.from_pydata(vs,[],fs); me.update()
+  ob=bpy.data.objects.new(name,me); bpy.context.collection.objects.link(ob); me.materials.append(material)
+  for poly in me.polygons: poly.use_smooth=True
+  return ob
+ chest=float(params.get('chest_cm',34))/34; waist=float(params.get('waist_cm',28))/28
+ shoulder=float(params.get('shoulder_cm',40))/40
+ rings_mesh('Shaped torso',[(-2.12,.78,.43),(-1.85,.68*waist,.38),(-1.55,.62*waist,.35),(-1.2,.76*chest,.45),(-.85,.86*chest,.48),(-.55,.92*shoulder,.38),(-.35,.68*shoulder,.30),(-.22,.27,.25)],top)
  ell('Hip garment',0,0,-2.05,.85,.48,.48,bottom)
  for side in (-1,1):
-  x=side*1.05
+  x=side*.94
   ell('Upper arm',x*.85,0,-.85,.29,.27,.70,top if params.get('top_style') in ('short_sleeve','long_sleeve') else skin)
   ell('Forearm',x*.85,0,-1.95,.23,.22,.64,top if params.get('top_style')=='long_sleeve' else skin)
   ell('Hand',x*.85,0,-2.55,.19,.15,.26,skin)
   x=side*.43
   ell('Thigh',x,0,-2.95,.40,.38,.85,bottom)
-  ell('Shin',x,0,-4.40,.30,.28,.82,bottom if params.get('bottom_style')=='pants' else skin)
+  ell('Shin',x,0,-4.40,.30,.28,.82,skin if params.get('bottom_style')=='shorts' else bottom)
   ell('Shoe',x,-.22,-5.22,.30,.48,.20,bottom)
   # Fuse overlapping body primitives by material; retain separate face and hair.
  for material in (skin,top,bottom):
@@ -324,9 +348,27 @@ if '--full-body' in sys.argv:
   mod=o.modifiers.new('Continuous surface','REMESH'); mod.mode='VOXEL'; mod.voxel_size=.004; bpy.ops.object.modifier_apply(modifier=mod.name)
   mod=o.modifiers.new('Surface smoothing','SMOOTH'); mod.factor=.65; mod.iterations=5; bpy.ops.object.modifier_apply(modifier=mod.name)
   for poly in o.data.polygons: poly.use_smooth=True
- if params.get('bottom_style')=='skirt':
+ if params.get('bottom_style')=='skirt' or params.get('top_style')=='robe':
   bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
   bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom)
+# Optional user-supplied licensed base body; normalized independently to head base.
+body_path=params.get('base_body_obj')
+if '--full-body' in sys.argv and body_path:
+ import os
+ if os.path.isfile(body_path):
+  old=set(bpy.context.scene.objects)
+  bpy.ops.wm.obj_import(filepath=body_path,forward_axis='NEGATIVE_Z',up_axis='Y')
+  imported=[o for o in bpy.context.scene.objects if o not in old and o.type=='MESH']
+  if imported:
+   for o in old:
+    if o not in objs and not o.name.startswith('Hair_'): bpy.data.objects.remove(o,do_unlink=True)
+   pp=[o.matrix_world @ Vector(c) for o in imported for c in o.bound_box]
+   low=Vector(tuple(min(v[i] for v in pp) for i in range(3))); high=Vector(tuple(max(v[i] for v in pp) for i in range(3)))
+   scale=(h*5.3)/max(high.z-low.z,1e-8)
+   tr=Matrix.Translation(Vector((mid.x,mid.y,lo.z+h*.12))) @ Matrix.Scale(scale,4) @ Matrix.Translation(Vector((-(low.x+high.x)/2,-(low.y+high.y)/2,-high.z)))
+   for o in imported:
+    o.matrix_world=tr @ o.matrix_world
+    for poly in o.data.polygons: poly.use_smooth=True
 bpy.context.view_layer.update()
 all_objs=[o for o in bpy.context.scene.objects if o.type in ('MESH','CURVE')]
 pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
@@ -464,7 +506,15 @@ for screen in bpy.data.screens:
    area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
 """,encoding='utf-8')
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
- ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+  ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+ def choose_base_body():
+  path=filedialog.askopenfilename(parent=win,title='選擇已授權的無頭人體 OBJ',filetypes=[('OBJ','*.obj')])
+  if path: appearance['base_body_obj']=path; status.set('已選擇外部人體模型')
+ ttk.Button(controls,text='選擇外部無頭人體 OBJ',command=choose_base_body).pack(pady=4)
+ def preview_character():
+  appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
+  eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
+ ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
  global busy
