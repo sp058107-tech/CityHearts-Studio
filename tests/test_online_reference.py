@@ -6,6 +6,9 @@ import queue
 import threading
 import tempfile
 import sqlite3
+import subprocess
+import shutil
+import sys
 import time
 import unittest
 from email.message import Message
@@ -22,12 +25,14 @@ def load_reference_functions():
     names = {"reset_online_references", "reference_https", "reference_opener",
              "reference_thumbnail", "reference_inference", "auto_reference_search", "reference_topics",
              "reference_style_options", "reference_design_options", "reference_text", "reference_record",
-             "ReferenceMemory", "reference_memory_context"}
+             "ReferenceMemory", "reference_memory_context", "reference_motion_expected", "reference_motion_analysis", "reference_motion_preset",
+             "reference_resolve_video", "reference_ffmpeg", "reference_video_bytes", "reference_video_sheet", "reference_motion_inference"}
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef,ast.ClassDef)) and n.name in names]
     ns = dict(threading=threading, Image=Image, ImageOps=ImageOps, json=json,
               online_references=[], online_state={"status":"", "revision":0},
               online_cancel=threading.Event(), events=queue.Queue(), busy=False,
-              reference_memory_lock=threading.Lock(), Path=Path, sqlite3=sqlite3, time=time)
+              reference_memory_lock=threading.Lock(), reference_ffmpeg_lock=threading.Lock(), reference_ffmpeg_attempted=False,
+              Path=Path, sqlite3=sqlite3, time=time, subprocess=subprocess, shutil=shutil, sys=sys)
     exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SOURCE),"exec"),ns)
     return ns
 
@@ -60,6 +65,8 @@ class ReferenceTests(unittest.TestCase):
         self.db=Path(tmp.name)/"knowledge.sqlite3"
         self.memory_class=self.ns["ReferenceMemory"]
         self.ns["ReferenceMemory"]=lambda: self.memory_class(self.db)
+        def no_decoder(cancel): raise RuntimeError("mock unavailable decoder")
+        self.ns["reference_ffmpeg"]=no_decoder
     def test_allowed_host(self):
         f=self.ns["reference_https"]
         self.assertTrue(f(self.url,"upload.wikimedia.org"))
@@ -111,7 +118,7 @@ class ReferenceTests(unittest.TestCase):
         name=str(abs(hash(query)))
         good={"title":name,"source_url":"https://commons.wikimedia.org/wiki/File:"+name,
               "asset_url":self.url+"?"+name,"thumbnail":self.url,
-              "license":"CC0"}
+              "license":"CC0","mime":"video/webm" if video else "image/png"}
         return [good,dict(good,asset_url=good["asset_url"]+"-duplicate"),
                 dict(good,asset_url=good["asset_url"]+"-blocked",license="CC BY-SA"),
                 dict(good,asset_url="https://other.invalid/x")]
@@ -155,6 +162,13 @@ class ReferenceTests(unittest.TestCase):
         self.ns["search_commons"]=search
         self.ns["reference_thumbnail"]=lambda item:b"DO_NOT_PERSIST_MEDIA"
         self.ns["reference_inference"]=infer
+        video_calls=[]
+        self.ns["reference_ffmpeg"]=lambda cancel:"ffmpeg"
+        def video_bytes(item,cancel):
+            video_calls.append(item["topic"]); return b"DO_NOT_PERSIST_VIDEO","matroska"
+        self.ns["reference_video_bytes"]=video_bytes
+        self.ns["reference_video_sheet"]=lambda raw,fmt,exe:(b"DO_NOT_PERSIST_SHEET",8)
+        self.ns["reference_motion_inference"]=lambda sheet,count,topic,endpoint,model:self.motion_record(topic)
         data={"hair_style":"short","top_style":"short_sleeve","bottom_style":"pants"}
         run(data)
         self.assertEqual(len(search_calls),6)
@@ -164,12 +178,17 @@ class ReferenceTests(unittest.TestCase):
         self.assertIn("wavy",self.ns["reference_memory_context"]())
         self.assertNotIn("通用特徵",self.ns["reference_memory_context"]())
         self.assertNotIn(b"DO_NOT_PERSIST_MEDIA",self.db.read_bytes())
+        self.assertNotIn(b"DO_NOT_PERSIST_VIDEO",self.db.read_bytes())
+        self.assertNotIn(b"DO_NOT_PERSIST_SHEET",self.db.read_bytes())
+        self.assertEqual(len(video_calls),2)
         self.assertNotIn(b"upload.wikimedia.org",self.db.read_bytes())
-        search_calls.clear(); inference_calls.clear()
+        search_calls.clear(); inference_calls.clear(); video_calls.clear()
         _,items,status=run(data)
         self.assertEqual(search_calls,[])
         self.assertEqual(inference_calls,[])
-        self.assertIn("全部命中，未連線搜尋",status)
+        self.assertEqual(video_calls,[])
+        self.assertIn("全部命中，未連線搜尋或讀取媒體",status)
+        self.assertEqual(sum(x["media_type"]=="動作知識" for x in items),2)
         self.assertEqual(sum(x["media_type"]=="知識" for x in items),4)
         # Changing just hair style should trigger exactly one new search.
         run(dict(data,hair_style="long"))
@@ -206,6 +225,87 @@ class ReferenceTests(unittest.TestCase):
             self.ns["auto_reference_search"]({},"http://localhost/v1","model")
         self.assertEqual(calls,["human hairstyle","human clothing","clothing","human standing pose"])
         self.assertTrue(all(r["kind"]=="sources" for _,_,r in self.memory_class(self.db).entries()))
+    def motion_record(self,topic):
+        walking=topic=="步行動作"
+        return {"usable":True,"observed_motion":"walking" if walking else "standing",
+                "same_subject":True,"full_body_visible":True,"frame_count":8,
+                "leg_pattern":"alternating" if walking else "stationary",
+                "arm_swing":"small","stride":"long","pace":"slow","torso_motion":"subtle",
+                "observations":"可見通用動作","limitations":"少數影格估計"}
+    def test_motion_record_and_preset(self):
+        m=self.memory_class(self.db)
+        q="human walking filetype:video"
+        a=self.motion_record("步行動作")
+        rec={"kind":"motion","analysis":a,"source_url":"https://commons.wikimedia.org/wiki/File:example.webm","license":"CC0","preview":b"private"}
+        for invalid in (dict(a,leg_pattern="stationary"),dict(a,full_body_visible=False),dict(a,same_subject=False),dict(a,frame_count=2),dict(a,observed_motion="standing")):
+            self.assertFalse(m.put("步行動作",q,dict(rec,analysis=invalid)))
+        self.assertTrue(m.put("步行動作",q,rec))
+        self.assertNotIn("preview",m.get("步行動作",q))
+        preset=self.ns["reference_motion_preset"]("walk")
+        self.assertEqual(preset["cycle"],36)
+        self.assertEqual(preset["stride"],.38)
+        self.assertTrue(preset["learned"])
+        self.assertFalse(self.ns["reference_motion_preset"]("sway")["learned"])
+    def test_motion_inference_local_and_mismatch(self):
+        endpoint="http://127.0.0.1:1234/v1"
+        for topic in ("步行動作","站立動作"):
+            response={"choices":[{"message":{"content":json.dumps(self.motion_record("步行動作"))}}]}
+            opener=Opener(Response(json.dumps(response).encode(),endpoint,"application/json"))
+            self.ns["reference_opener"]=lambda local=False:opener if local else self.fail("nonlocal")
+            a=self.ns["reference_motion_inference"](b"sheet",6,topic,endpoint,"model")
+            self.assertEqual(a["usable"],topic=="步行動作")
+            self.assertEqual(a["frame_count"],6)
+        self.ns["reference_opener"]=lambda **kwargs:self.fail("external network")
+        with self.assertRaises(ValueError):
+            self.ns["reference_motion_inference"](b"sheet",6,"步行動作","https://remote.invalid","model")
+    def test_video_prefix_and_host(self):
+        item={"asset_url":self.url,"license":"CC0","mime":"video/webm"}
+        r=Response(b"x"*(17*1024*1024),self.url,"video/webm")
+        opener=Opener(r); self.ns["reference_opener"]=lambda **kw:opener
+        raw,fmt=self.ns["reference_video_bytes"](item,threading.Event())
+        self.assertEqual(len(raw),16*1024*1024)
+        self.assertEqual(fmt,"matroska")
+        self.assertEqual(opener.request.get_header("Range"),"bytes=0-16777215")
+        self.ns["reference_opener"]=lambda **kw:self.fail("network must not be used")
+        for bad in (dict(item,license="CC BY-SA"),dict(item,asset_url="https://other.invalid/video"),dict(item,mime="text/html")):
+            with self.assertRaises(ValueError): self.ns["reference_video_bytes"](bad,threading.Event())
+        event=threading.Event(); event.set()
+        with self.assertRaises(RuntimeError): self.ns["reference_video_bytes"](item,event)
+    def test_old_source_upgrade_without_search(self):
+        m=self.memory_class(self.db)
+        source={"source_url":"https://commons.wikimedia.org/wiki/File:test.webm","license":"CC0","title":"test"}
+        for topic,q,video in self.ns["reference_topics"]({}):
+            if video: self.assertTrue(m.put(topic,q,{"kind":"sources","sources":[source]}))
+            else:
+                expected,options=self.ns["reference_style_options"](topic,q)
+                self.assertTrue(m.put(topic,q,{"kind":"learned","analysis":{"usable":True,"observed_style":expected or options[0],"observations":"通用特徵"},"license":"CC0","source_url":source["source_url"]}))
+        self.ns["search_commons"]=lambda *args,**kw:self.fail("should reuse old sources")
+        resolutions=[]
+        def resolve(item):
+            resolutions.append(item["topic"]); return dict(item,stream_url=self.url,mime="video/webm")
+        self.ns["reference_resolve_video"]=resolve
+        self.ns["reference_ffmpeg"]=lambda cancel:"ffmpeg"
+        self.ns["reference_video_bytes"]=lambda item,cancel:(b"video","matroska")
+        self.ns["reference_video_sheet"]=lambda raw,fmt,exe:(b"sheet",8)
+        self.ns["reference_motion_inference"]=lambda sheet,count,topic,endpoint,model:self.motion_record(topic)
+        with patch.object(threading.Thread,"start",lambda t:t.run()):
+            self.ns["auto_reference_search"]({},"http://localhost/v1","model")
+            self.assertEqual(resolutions,["步行動作","站立動作"])
+            self.assertEqual(sum(r["kind"]=="motion" for _,_,r in m.entries()),2)
+            resolutions.clear()
+            self.ns["reference_video_bytes"]=lambda *args:self.fail("learned video should not be fetched")
+            self.ns["auto_reference_search"]({},"http://localhost/v1","model")
+            self.assertEqual(resolutions,[])
+    @unittest.skipUnless(shutil.which("ffmpeg"),"requires FFmpeg executable")
+    def test_actual_ffmpeg_in_memory_decode(self):
+        exe=shutil.which("ffmpeg")
+        # Synthesize a short moving test pattern with no media files on disk.
+        raw=subprocess.run([exe,"-hide_banner","-loglevel","error","-f","lavfi","-i","testsrc2=size=320x240:rate=10","-t","4.5","-c:v","libvpx","-threads","1","-f","webm","pipe:1"],capture_output=True,timeout=20,check=True).stdout
+        with patch.object(Path,"write_bytes",side_effect=AssertionError("disk write")):
+            sheet,count=self.ns["reference_video_sheet"](raw,"matroska",exe)
+        self.assertEqual(count,8)
+        with Image.open(io.BytesIO(sheet)) as im: self.assertEqual(im.size,(768,636))
+        with self.assertRaises(ValueError): self.ns["reference_video_sheet"](b"bad","matroska",exe)
     def test_clear_cancels_previous(self):
         token=self.ns["online_cancel"]
         self.ns["online_references"].append({"preview":b"x"})
