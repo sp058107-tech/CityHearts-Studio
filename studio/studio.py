@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.2'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -370,7 +370,19 @@ def analyze_photo(automatic=False,generate=False):
   try:
    import urllib.request,base64,io
    endpoint='http://127.0.0.1:1234/v1'
-   with urllib.request.urlopen(endpoint+'/models',timeout=10) as r: models=json.load(r)['data']
+   def get_models():
+    with urllib.request.urlopen(endpoint+'/models',timeout=3) as r: return json.load(r)['data']
+   try: models=get_models()
+   except (OSError,urllib.error.URLError):
+    cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
+    if not cli: raise RuntimeError('找不到 LM Studio lms CLI，請先啟用 LM Studio CLI 或手動啟動 Local Server')
+    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
+    subprocess.run([cli,'server','start','--port','1234'],capture_output=True,text=True,timeout=45,creationflags=flags)
+    for attempt in range(20):
+     try: models=get_models(); break
+     except (OSError,urllib.error.URLError): time.sleep(1)
+    else: raise RuntimeError('LM Studio 自動啟動後仍無法連線，請確認 Local Server 設定')
+
    model=next((m['id'] for m in models if m.get('id') and not any(x in m['id'].lower() for x in ('embed','rerank'))),None)
    if not model: raise ValueError('請先在 LM Studio 載入支援圖片的視覺模型')
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
