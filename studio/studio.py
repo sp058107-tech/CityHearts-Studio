@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.7'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.8'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -35,7 +35,7 @@ def choose():
  p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')]);
  if not p:return
  try:
-  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); say('照片：'+p)
+  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); say('照片：'+p); return True
 
  except Exception as e: messagebox.showerror('照片錯誤',str(e))
 def readobj(p):
@@ -1249,7 +1249,19 @@ def generation_center():
  def poll_local():
   if not win.winfo_exists(): return
   while not results.empty():
-   msg=results.get(); report.insert('end',msg+'\n'); report.see('end')
+   msg=results.get()
+   if isinstance(msg,tuple) and msg[0]=='frame':
+    global photo
+    if busy:
+     report.insert('end','目前有生成工作，請稍後重新選擇影片。\n'); continue
+    try:
+     p=Path(msg[1]); im=Image.open(p); im.thumbnail((280,330))
+     preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text='')
+     photo=p; appearance.clear()
+     report.insert('end','已選擇清晰人臉影格，啟動人臉生成。\n'); run()
+    except Exception as e: report.insert('end',str(e)+'\n')
+   else: report.insert('end',msg+'\n')
+   report.see('end')
   win.after(150,poll_local)
  def search():
   q=query.get().strip()
@@ -1285,25 +1297,33 @@ def generation_center():
     try:
      n=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
      if n<1: raise ValueError('無法讀取影片影格')
-     store=ReferenceStore(); count=0
+     store=ReferenceStore(); count=0; best=None
+     detector=cv2.CascadeClassifier(cv2.data.haarcascades+'haarcascade_frontalface_default.xml')
      with tempfile.TemporaryDirectory() as tmp:
-      for i in range(12):
-       cap.set(cv2.CAP_PROP_POS_FRAMES,int((n-1)*i/11))
+      for i in range(24):
+       cap.set(cv2.CAP_PROP_POS_FRAMES,int((n-1)*i/23))
        ok,frame=cap.read()
        if not ok:continue
        p=Path(tmp)/(str(i)+'.jpg')
        Image.fromarray(cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)).save(p)
-       _,added=store.import_image(p,'影片影格',Path(path).name)
+       sha,added=store.import_image(p,'影片影格',Path(path).name)
        count+=int(added)
+       gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+       faces=detector.detectMultiScale(gray,1.1,5,minSize=(48,48)) if not detector.empty() else []
+       if len(faces)==1:
+        x,y,w,h=faces[0]; crop=gray[y:y+h,x:x+w]
+        score=float(cv2.Laplacian(crop,cv2.CV_64F).var())*min(w*h/40000,4)
+        if best is None or score>best[0]: best=(score,str(store.root/(sha+'.jpg')))
      results.put('已擷取 '+str(count)+' 張本機參考影格；尚未進行多視角融合。')
+     if best: results.put(('frame',best[1]))
+     else: results.put('沒有找到單一清晰正面人臉，請改用照片創作。')
     finally: cap.release()
    except ImportError: results.put('目前 Python 缺少 OpenCV，影片功能未啟用。')
    except Exception as e: results.put('影片讀取失敗：'+str(e))
   threading.Thread(target=worker,daemon=True).start()
  def photo_create():
-  choose()
-  if photo is not None: run()
- for label,fn in [('照片創作',photo_create),('影片擷取參考影格',video),('搜尋並下載公開授權參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
+  if choose(): run()
+ for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('搜尋並下載公開授權參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
   ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
  ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
  poll_local()
