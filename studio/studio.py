@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.18.6'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.0'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1027,6 +1027,92 @@ def multimedia_center():
  ttk.Button(win,text='檢查本機命令列工具',command=check).pack(pady=3)
  ttk.Button(win,text='開啟本機 ComfyUI（需先啟動）',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=3)
  ttk.Button(win,text='關閉',command=win.destroy).pack(pady=3)
+"""Local reference library. No automatic social scraping or training."""
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+from PIL import Image
+
+class ReferenceStore:
+    def __init__(self, root=None):
+        self.root = Path(root or Path.home()/".cityhearts"/"references")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.db = self.root/"index.sqlite3"
+        with sqlite3.connect(self.db) as c:
+            c.execute("CREATE TABLE IF NOT EXISTS assets (sha TEXT PRIMARY KEY, path TEXT, category TEXT, source TEXT, creator TEXT, license TEXT, review TEXT, width INTEGER, height INTEGER)")
+    def import_image(self, path, category, source="", creator="", license=""):
+        path = Path(path)
+        if path.stat().st_size > 50*1024*1024:
+            raise ValueError("Image exceeds 50 MB")
+        data = path.read_bytes()
+        import io
+        with Image.open(io.BytesIO(data)) as im:
+            fmt = im.format
+            w,h = im.size
+            if fmt not in ("JPEG","PNG","WEBP") or w*h > 40000000:
+                raise ValueError("Unsupported image format or dimensions")
+            im.verify()
+        sha = hashlib.sha256(data).hexdigest()
+        dest = self.root/(sha+{"JPEG":".jpg","PNG":".png","WEBP":".webp"}[fmt])
+        with sqlite3.connect(self.db) as c:
+            if c.execute("SELECT sha FROM assets WHERE sha=?", (sha,)).fetchone():
+                return sha, False
+            dest.write_bytes(data)
+            c.execute("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)",(sha,str(dest),category,source,creator,license,"pending",w,h))
+        return sha, True
+    def list_assets(self, category=None):
+        with sqlite3.connect(self.db) as c:
+            c.row_factory=sqlite3.Row
+            rows=c.execute("SELECT * FROM assets WHERE category=?",(category,)) if category else c.execute("SELECT * FROM assets")
+            return [dict(row) for row in rows]
+
+def search_commons(query, limit=10):
+    params={"action":"query","generator":"search","gsrsearch":query,"gsrnamespace":6,"gsrlimit":max(1,min(20,int(limit))),"prop":"imageinfo","iiprop":"url|mime|extmetadata","iiextmetadatafilter":"Artist|LicenseShortName|LicenseUrl","iiurlwidth":320,"format":"json"}
+    req=Request("https://commons.wikimedia.org/w/api.php?"+urlencode(params),headers={"User-Agent":"CityHearts-Reference/0.1 (manual research; github.com/sp058107-tech/CityHearts-Studio)"})
+    with urlopen(req,timeout=25) as response:
+        data=json.load(response)
+    results=[]
+    for page in data.get("query",{}).get("pages",{}).values():
+        for info in page.get("imageinfo",[]):
+            if info.get("mime") not in ("image/jpeg","image/png","image/webp"): continue
+            meta=info.get("extmetadata",{})
+            results.append({"title":page["title"],"source_url":info.get("descriptionurl",""),"asset_url":info.get("url",""),"thumbnail":info.get("thumburl",""),"creator":meta.get("Artist",{}).get("value",""),"license":meta.get("LicenseShortName",{}).get("value",""),"license_url":meta.get("LicenseUrl",{}).get("value",""),"review":"pending"})
+    return results
+
+def reference_center():
+ win=tk.Toplevel(root); win.title('CH-Reference 資源中心'); win.geometry('850x550')
+ try: store=ReferenceStore()
+ except Exception as e: messagebox.showerror('資源庫錯誤',str(e),parent=win); win.destroy(); return
+ category=tk.StringVar(value='人物')
+ ttk.Combobox(win,textvariable=category,values=["人物","醫療","機電維修","餐飲","辦公","工業","教育","直播","網紅風格","古風","生活","動漫插畫","社群創作者"],state='readonly').pack(fill='x',padx=12,pady=6)
+ tree=ttk.Treeview(win,columns=('category','name','size','review'),show='headings')
+ for key,label,width in [('category','分類',100),('name','檔案',350),('size','尺寸',100),('review','授權審查',100)]:
+  tree.heading(key,text=label); tree.column(key,width=width)
+ tree.pack(fill='both',expand=True,padx=12)
+ def refresh():
+  for item in tree.get_children(): tree.delete(item)
+  for a in store.list_assets():
+   tree.insert('','end',iid=a['sha'],values=(a['category'],Path(a['path']).name,str(a['width'])+' × '+str(a['height']),'待審查'))
+ def add():
+  paths=filedialog.askopenfilenames(parent=win,filetypes=[('圖片','*.jpg *.jpeg *.png *.webp')])
+  errors=[]; count=0
+  for path in paths:
+   try:
+    _,added=store.import_image(path,category.get()); count+=int(added)
+   except Exception as e: errors.append(Path(path).name+': '+str(e))
+  refresh(); say('資源庫新增 '+str(count)+' 張')
+  if errors: messagebox.showwarning('部分圖片未匯入','\n'.join(errors[:10]),parent=win)
+ ttk.Button(win,text='匯入本機參考圖片',command=add).pack(pady=4)
+ ttk.Button(win,text='開啟本機資源資料夾',command=lambda:os.startfile(str(store.root))).pack(pady=4)
+ ttk.Button(win,text='開啟 Commons 搜尋',command=lambda:webbrowser.open('https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image')).pack(pady=4)
+ ttk.Label(win,text='圖片僅儲存於本機；預設待授權審查，不自動訓練。').pack(pady=4)
+ refresh()
+ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
+
 tools={}
 ttk.Button(left,text='CH-Core AI 核心管理',command=core_center).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 多媒體引擎管理中心',command=multimedia_center).pack(fill='x',pady=2)
