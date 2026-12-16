@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.18.3'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.18.6'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -338,16 +338,21 @@ if '--full-body' in sys.argv:
  shoulder=float(params.get('shoulder_cm',40))/40; hip=float(params.get('hip_cm',36))/36
  arm=float(params.get('arm_ratio',1))
  # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
- rings_mesh('Neck transition',[(-.23,0,0,.29,.27),(-.10,0,0,.24,.23),(.02,0,0,.23,.22),(.15,0,0,.25,.24)],skin)
- rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.29,0,0,.48,.28),(-.17,0,0,.28,.25)],top)
+ rings_mesh('Neck transition',[(-.34,0,0,.29,.27),(-.10,0,0,.24,.23),(.02,0,0,.23,.22),(.15,0,0,.25,.24)],skin)
+ rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.48,0,0,.83*shoulder,.31),(-.36,0,0,.60*shoulder,.28),(-.28,0,0,.29,.25)],top)
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
   x=side*.85*shoulder
   rings_mesh('Sleeve and arm',[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.05,x,0,.25*arm,.25*arm),(-.72,x*.94,0,.26*arm,.24*arm),(-.56,x*.83,0,.16*arm,.18*arm)],top if params.get('top_style')=='long_sleeve' else skin)
-  ell('Hand',x,0,-2.57,.15,.12,.23,skin)
+  ell('Palm',x,0,-2.59,.15,.105,.19,skin)
+  for finger in range(4):
+   fx=x+(finger-1.5)*.065
+   length=(.19,.23,.22,.17)[finger]
+   ell('Finger',fx,-.015,-2.73-length*.35,.037,.045,length,skin)
+  ell('Thumb',x-side*.15,-.035,-2.61,.055,.065,.13,skin)
   x=side*.43*hip
   rings_mesh('Leg',[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)],bottom)
-  ell('Shoe',x,-.19,-5.17,.23,.40,.16,bottom)
+  rings_mesh('Shoe',[(-5.30,x,-.17,.19,.34),(-5.25,x,-.20,.23,.43),(-5.14,x,-.18,.23,.42),(-5.04,x,-.09,.19,.28),(-4.99,x,0,.16,.19)],bottom)
  # Fuse touching parts of the same material without destroying the face UV.
  for material in (skin,top,bottom):
   parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
@@ -518,11 +523,16 @@ for screen in bpy.data.screens:
    area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
 """,encoding='utf-8')
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
-  ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
- def choose_base_body():
-  path=filedialog.askopenfilename(parent=win,title='選擇已授權的無頭人體 OBJ',filetypes=[('OBJ','*.obj')])
-  if path: appearance['base_body_obj']=path; status.set('已選擇外部人體模型')
- ttk.Button(controls,text='選擇外部無頭人體 OBJ',command=choose_base_body).pack(pady=4)
+ ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+ def choose_base_body(kind):
+  path=filedialog.askopenfilename(parent=win,title='選擇已授權的'+kind+'無頭人體 OBJ',filetypes=[('OBJ','*.obj')])
+  if path:
+   appearance['base_body_obj']=path
+   appearance['base_body_kind']=kind
+   say('已選擇'+kind+'外部人體模型：'+path)
+ ttk.Button(controls,text='選擇女性人體 OBJ',command=lambda:choose_base_body('女性')).pack(pady=4)
+ ttk.Button(controls,text='選擇男性人體 OBJ',command=lambda:choose_base_body('男性')).pack(pady=4)
+ ttk.Button(controls,text='使用內建實驗人體',command=lambda:appearance.pop('base_body_obj',None)).pack(pady=4)
  def preview_character():
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
