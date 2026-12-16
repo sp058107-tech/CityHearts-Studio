@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.1'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.2'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1226,8 +1226,8 @@ ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(
 def body_quality():
  win=tk.Toplevel(root); win.title('CH-Body 網格品質檢查'); win.geometry('680x450')
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=10,pady=10)
- def inspect():
-  p=filedialog.askopenfilename(parent=win,filetypes=[('OBJ','*.obj')])
+ def inspect(p=None):
+  if p is None: p=filedialog.askopenfilename(parent=win,filetypes=[('OBJ','*.obj')])
   if not p:return
   try:
    from collections import Counter
@@ -1239,12 +1239,18 @@ def body_quality():
    lines=[str(p),'頂點：'+str(len(v)),'三角面：'+str(len(f)),'UV：'+str(uv),'XYZ 尺寸（原始模型單位）：'+str(extent),'邊界邊：'+str(sum(n==1 for n in edges.values())),'非流形邊（超過兩面）：'+str(sum(n>2 for n in edges.values())),'退化三角面：'+str(int(np.count_nonzero(area<=1e-12))),'注意：開放頸口及服裝邊界不一定是缺陷；本功能不自動修復。']
    output.delete('1.0','end'); output.insert('end','\n'.join(lines))
   except Exception as e: messagebox.showerror('檢查失敗',str(e),parent=win)
- ttk.Button(win,text='選擇 OBJ 並檢查',command=inspect).pack(pady=6)
+ ttk.Button(win,text='檢查目前生成模型',command=lambda:inspect(mesh) if mesh else output.insert('end','尚未生成模型，請先使用照片創作。\n')).pack(pady=4)
+ ttk.Button(win,text='選擇其他模型並檢查',command=inspect).pack(pady=4)
+ ttk.Button(win,text='關閉（ESC）',command=win.destroy).pack(pady=4)
+ win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+ if mesh: inspect(mesh)
+ else: output.insert('end','尚未生成模型。請先使用照片或影片創作。\n')
 ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
 def generation_center():
  win=tk.Toplevel(root); win.title('CH-Core 自主創作中心'); win.geometry('700x560')
  query=tk.StringVar()
- ttk.Label(win,text='創作描述／公開參考搜尋關鍵字').pack(pady=6)
+ win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+ ttk.Label(win,text='創作描述／公開參考搜尋關鍵字（例如：female portrait、古代建築）').pack(pady=6)
  ttk.Entry(win,textvariable=query).pack(fill='x',padx=16)
  report=tk.Text(win,height=12,wrap='word'); report.pack(fill='both',expand=True,padx=16,pady=6)
  results=queue.Queue()
@@ -1272,9 +1278,12 @@ def generation_center():
    import tempfile
    from urllib.parse import urlparse
    try:
-    store=ReferenceStore(); count=0
-    for item in search_commons(q+' (filetype:bitmap)',20):
+    store=ReferenceStore(); count=0; eligible=0; duplicates=0; failed=0
+    items=search_commons(q,20)
+    results.put('搜尋到 '+str(len(items))+' 張候選圖片。')
+    for item in items:
      if item['license'].strip().lower() not in ('cc0','cc0 1.0','public domain','public domain mark 1.0','pdm'): continue
+     eligible+=1
      url=item['asset_url']
      if urlparse(url).scheme!='https' or urlparse(url).hostname!='upload.wikimedia.org': continue
      with urlopen(Request(url,headers={'User-Agent':'CityHearts/0.20.7 reference research'}),timeout=25) as resp:
@@ -1284,9 +1293,10 @@ def generation_center():
      with tempfile.TemporaryDirectory() as tmp:
       p=Path(tmp)/'reference.img'; p.write_bytes(data)
       _,added=store.import_image(p,'網路參考',item['source_url'],item['creator'],item['license'])
-      count+=int(added)
+      count+=int(added); duplicates+=int(not added)
      results.put(item['title']+' | '+item['license'])
-    results.put('搜尋完成，新增 '+str(count)+' 張；授權仍需審查。')
+    results.put(f'搜尋完成：候選 {len(items)}、符合授權 {eligible}、新增 {count}、重複 {duplicates}。')
+    if not eligible: results.put('沒有符合 CC0／公有領域的結果。請改用具體英文關鍵字，例如 female portrait 或 human anatomy。')
    except Exception as e: results.put('搜尋失敗：'+str(e))
   threading.Thread(target=worker,daemon=True).start()
  def video():
@@ -1338,6 +1348,7 @@ def generation_center():
  for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('搜尋並下載 CC0／公有領域參考',search),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
   ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
  ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
+ ttk.Button(win,text='關閉（ESC）',command=win.destroy).pack(pady=4)
  poll_local()
 ttk.Button(left,text='CH-Core 人物生成工作流程',command=generation_center).pack(fill='x',pady=2)
 
@@ -1378,7 +1389,7 @@ def close_child_escape(event):
   else: win.destroy()
   return 'break'
  except tk.TclError: return 'break'
-root.bind_class('Toplevel','<Escape>',close_child_escape,add='+')
+root.bind_all('<Escape>',close_child_escape,add='+')
 root.after(100,detect)
 root.protocol('WM_DELETE_WINDOW',root.destroy)
 poll(); root.mainloop()
