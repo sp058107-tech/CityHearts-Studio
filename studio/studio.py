@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.7'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.8'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -116,7 +116,12 @@ def poll():
    if auto_preview_pending:
     auto_preview_pending=False
     if auto_blender.get() and tools.get('Blender'):
-     try: eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
+     try:
+      mode={'站立':'sway','原地步行':'walk'}.get(auto_motion.get(),'none')
+      if mode!='none':
+       appearance.update(motion_preview=mode,motion_settings=reference_motion_preset(mode),rig_preview=True)
+       say('自動人物動作：'+('已學習模板' if appearance['motion_settings']['learned'] else '內建模板'))
+      eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
      except Exception as e: say('Blender 預覽失敗：'+str(e))
     elif auto_blender.get(): say('未偵測到 Blender，已保留內建模型預覽')
   elif kind=='texture_error':
@@ -306,6 +311,7 @@ if style:
  ob=bpy.data.objects.new('Hair_'+style,me); bpy.context.collection.objects.link(ob); me.materials.append(hm)
  for poly in me.polygons: poly.use_smooth=True
  mod=ob.modifiers.new('Hair thickness','SOLIDIFY'); mod.thickness=w*.012
+builtin_points={}
 if '--full-body' in sys.argv:
  skin_color=rgb(params['skin_color'][1:]) if params.get('skin_color') else (.65,.45,.33)
  for o in objs:
@@ -324,6 +330,8 @@ if '--full-body' in sys.argv:
   if name=='Hip garment': o.scale.x*=float(params.get('hip_cm',36))/36
   if name in ('Upper arm','Forearm'): o.scale.x*=float(params.get('arm_ratio',1)); o.scale.y*=float(params.get('arm_ratio',1)); o.location.x*=float(params.get('shoulder_cm',40))/40
   for poly in o.data.polygons: poly.use_smooth=True
+  if name in ('Palm','Finger','Thumb'): o['ch_part']='hand.'+('L' if x>=0 else 'R')
+  return o
  # Continuous clothed body prototype, with overlapping anatomical sections.
  def rings_mesh(name,sections,material):
   import math
@@ -337,10 +345,31 @@ if '--full-body' in sys.argv:
   me=bpy.data.meshes.new(name); me.from_pydata(vs,[],fs); me.update()
   ob=bpy.data.objects.new(name,me); bpy.context.collection.objects.link(ob); me.materials.append(material)
   for poly in me.polygons: poly.use_smooth=True
+  part={'Neck transition':'neck','Torso':'torso','Pelvis':'pelvis'}.get(name)
+  if name in ('Sleeve and arm','Leg','Shoe'):
+   part={'Sleeve and arm':'arm','Leg':'leg','Shoe':'foot'}[name]+'.'+('L' if sections[0][1]>=0 else 'R')
+  if part: ob['ch_part']=part
   return ob
  chest=float(params.get('chest_cm',34))/34; waist=float(params.get('waist_cm',28))/28
  shoulder=float(params.get('shoulder_cm',40))/40; hip=float(params.get('hip_cm',36))/36
  arm=float(params.get('arm_ratio',1))
+ # Built-in skeleton is anchored to the actual section geometry, before height normalization.
+ def pt(x,y,z): return Vector((mid.x+x*w,mid.y+y*w,lo.z+z*h))
+ def bp(name,a,b,parent=None): builtin_points[name]=(pt(*a),pt(*b),parent)
+ bp('pelvis',(0,0,-2.34),(0,0,-1.90))
+ bp('spine',(0,0,-1.90),(0,0,-1.20),'pelvis')
+ bp('chest',(0,0,-1.20),(0,0,-.47),'spine')
+ bp('neck',(0,0,-.47),(0,0,.025),'chest')
+ bp('head',(0,0,.025),(0,0,.92),'neck')
+ for label,sign in [('L',1),('R',-1)]:
+  x=sign*.85*shoulder; leg_x=sign*.43*hip
+  bp('clavicle.'+label,(0,0,-.47),(x*.83,0,-.56),'chest')
+  bp('upper_arm.'+label,(x*.83,0,-.56),(x,0,-1.40),'clavicle.'+label)
+  bp('forearm.'+label,(x,0,-1.40),(x,0,-2.48),'upper_arm.'+label)
+  bp('hand.'+label,(x,0,-2.48),(x,0,-2.94),'forearm.'+label)
+  bp('thigh.'+label,(leg_x,0,-2.30),(leg_x,0,-3.85),'pelvis')
+  bp('shin.'+label,(leg_x,0,-3.85),(leg_x,0,-5.04),'thigh.'+label)
+  bp('foot.'+label,(leg_x,0,-5.04),(leg_x,-.38,-5.21),'shin.'+label)
  # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
  rings_mesh('Neck transition',[(-.34,0,0,.29,.27),(-.10,0,0,.24,.23),(.02,0,0,.23,.22),(.15,0,0,.25,.24)],skin)
  rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.55,0,0,.90*shoulder,.35),(-.48,0,0,.83*shoulder,.31),(-.36,0,0,.60*shoulder,.28),(-.28,0,0,.29,.25)],top)
@@ -358,7 +387,7 @@ if '--full-body' in sys.argv:
   rings_mesh('Leg',[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)],bottom)
   rings_mesh('Shoe',[(-5.30,x,-.17,.19,.34),(-5.25,x,-.20,.23,.43),(-5.14,x,-.18,.23,.42),(-5.04,x,-.09,.19,.28),(-4.99,x,0,.16,.19)],bottom)
  # Fuse touching parts of the same material without destroying the face UV.
- for material in (skin,top,bottom):
+ for material in (() if params.get('rig_preview') else (skin,top,bottom)):
   parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
   if not parts: continue
   bpy.ops.object.select_all(action='DESELECT')
@@ -371,7 +400,7 @@ if '--full-body' in sys.argv:
   for poly in o.data.polygons: poly.use_smooth=True
  if params.get('bottom_style')=='skirt' or params.get('top_style')=='robe':
   bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
-  bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom)
+  bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom); bpy.context.object['ch_part']='pelvis'
 # Optional user-supplied licensed base body; normalized independently to head base.
 body_path=params.get('base_body_obj')
 if '--full-body' in sys.argv and body_path:
@@ -435,77 +464,157 @@ if '--full-body' in sys.argv:
  pts=[o.matrix_world @ Vector(c) for o in all_objs for c in o.bound_box]
  lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
  hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
-if '--full-body' in sys.argv and params.get('rig_preview') and body_path and 'imported' in locals() and imported:
- # Experimental A-pose rig, after final model scaling.
+if '--full-body' in sys.argv and params.get('rig_preview'):
+ external=bool('imported' in locals() and imported)
+ rig_body=list(imported) if external else [o for o in all_objs if o.type=='MESH' and o.get('ch_part')]
+ if not rig_body: raise RuntimeError('No body meshes available for rigging')
  bpy.ops.object.select_all(action='DESELECT')
  arm=bpy.data.armatures.new('CH-Rig'); rig=bpy.data.objects.new('CH-Rig',arm)
- bpy.context.collection.objects.link(rig); rig.show_in_front=True
+ bpy.context.collection.objects.link(rig); rig.show_in_front=True; rig['ch_body_type']='external' if external else 'builtin'
  bpy.context.view_layer.objects.active=rig; rig.select_set(True)
  bpy.ops.object.mode_set(mode='EDIT')
  H=hi.z-lo.z; X=(lo.x+hi.x)/2; Y=(lo.y+hi.y)/2
- def joint(x,z): return (X+x*H,Y,lo.z+z*H)
- def bone(name,a,b,parent=None):
-  k=arm.edit_bones.new(name); k.head=joint(*a); k.tail=joint(*b)
+ def joint(x,z): return Vector((X+x*H,Y,lo.z+z*H))
+ def edit(name,a,b,parent=None):
+  k=arm.edit_bones.new(name); k.head=a; k.tail=b
   if parent: k.parent=arm.edit_bones[parent]
- bone('pelvis',(0,.48),(0,.56))
- bone('spine',(0,.56),(0,.72),'pelvis')
- bone('chest',(0,.72),(0,.82),'spine')
- bone('neck',(0,.82),(0,.88),'chest')
- bone('head',(0,.88),(0,.98),'neck')
- for side,sign in [('L',1),('R',-1)]:
-  bone('clavicle.'+side,(0,.82),(sign*.10,.80),'chest')
-  bone('upper_arm.'+side,(sign*.10,.80),(sign*.16,.64),'clavicle.'+side)
-  bone('forearm.'+side,(sign*.16,.64),(sign*.20,.49),'upper_arm.'+side)
-  bone('hand.'+side,(sign*.20,.49),(sign*.21,.44),'forearm.'+side)
-  bone('thigh.'+side,(sign*.055,.49),(sign*.065,.27),'pelvis')
-  bone('shin.'+side,(sign*.065,.27),(sign*.065,.055),'thigh.'+side)
-  bone('foot.'+side,(sign*.065,.055),(sign*.065,.015),'shin.'+side)
+  k.align_roll(Vector((0,1,0)))
+ def bone(name,a,b,parent=None): edit(name,joint(*a),joint(*b),parent)
+ if not external:
+  for name,(a,b,parent) in builtin_points.items(): edit(name,transform @ a,transform @ b,parent)
+ else:
+  leg=max(.40,min(.55,float(params.get('leg_ratio',.47))))
+  shoulder=float(params.get('shoulder_cm',40))/100/max(H,.1)/2
+  hip=float(params.get('hip_cm',36))/100/max(H,.1)/4
+  bone('pelvis',(0,leg),(0,leg+.08))
+  bone('spine',(0,leg+.08),(0,.72),'pelvis')
+  bone('chest',(0,.72),(0,.82),'spine')
+  bone('neck',(0,.82),(0,.88),'chest')
+  bone('head',(0,.88),(0,.98),'neck')
+  for side,sign in [('L',1),('R',-1)]:
+   sh=max(.085,min(.17,shoulder)); hp=max(.035,min(.09,hip))
+   bone('clavicle.'+side,(0,.82),(sign*sh,.80),'chest')
+   bone('upper_arm.'+side,(sign*sh,.80),(sign*(sh+.06),.64),'clavicle.'+side)
+   bone('forearm.'+side,(sign*(sh+.06),.64),(sign*(sh+.10),.49),'upper_arm.'+side)
+   bone('hand.'+side,(sign*(sh+.10),.49),(sign*(sh+.11),.44),'forearm.'+side)
+   bone('thigh.'+side,(sign*hp,leg),(sign*hp,leg*.54),'pelvis')
+   bone('shin.'+side,(sign*hp,leg*.54),(sign*hp,.055),'thigh.'+side)
+   edit('foot.'+side,joint(sign*hp,.055),joint(sign*hp,.018)+Vector((0,-.055*H,0)),'shin.'+side)
  bpy.ops.object.mode_set(mode='OBJECT')
- for ob in imported:
-  bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); rig.select_set(True)
-  bpy.context.view_layer.objects.active=rig
-  try:
-   bpy.ops.object.parent_set(type='ARMATURE_AUTO')
-   for mod in ob.modifiers:
-    if mod.type=='ARMATURE': mod.use_deform_preserve_volume=True
-  except RuntimeError as e: print('CH-Rig weight error:',e)
- # Keep separate face and hair rigidly attached to head bone.
+ bpy.context.view_layer.update()
+ if external:
+  for ob in rig_body:
+   bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); rig.select_set(True)
+   bpy.context.view_layer.objects.active=rig
+   try:
+    bpy.ops.object.parent_set(type='ARMATURE_AUTO')
+    for mod in ob.modifiers:
+     if mod.type=='ARMATURE': mod.use_deform_preserve_volume=True
+   except RuntimeError as e: print('CH-Rig weight error:',e)
+ else:
+  # Bind body sections using normalized joint-local weights, without solving disconnected garments.
+  def smooth(x):
+   t=max(0.,min(1.,x)); return t*t*(3-2*t)
+  def transition(z,center,band,lower,upper):
+   t=smooth((z-center+band)/(2*band)); return {lower:1-t,upper:t}
+  def joint_z(name): return rig.data.bones[name].head_local.z
+  def body_weights(part,z):
+   if part=='pelvis': return {'pelvis':1.}
+   if part=='neck': return transition(z,joint_z('head'),H*.022,'neck','head')
+   if part=='torso':
+    if z<joint_z('spine')+H*.034: return transition(z,joint_z('spine'),H*.034,'pelvis','spine')
+    return transition(z,joint_z('chest'),H*.055,'spine','chest')
+   if part.startswith('arm.'):
+    side=part[-1]
+    if z<joint_z('hand.'+side)+H*.028:
+     return transition(z,joint_z('hand.'+side),H*.028,'hand.'+side,'forearm.'+side)
+    if z>joint_z('upper_arm.'+side)-H*.024:
+     return transition(z,joint_z('upper_arm.'+side),H*.024,'upper_arm.'+side,'clavicle.'+side)
+    return transition(z,joint_z('forearm.'+side),H*.043,'forearm.'+side,'upper_arm.'+side)
+   if part.startswith('leg.'):
+    side=part[-1]
+    if z<joint_z('foot.'+side)+H*.022:
+     return transition(z,joint_z('foot.'+side),H*.022,'foot.'+side,'shin.'+side)
+    if z>joint_z('thigh.'+side)-H*.028:
+     return transition(z,joint_z('thigh.'+side),H*.028,'thigh.'+side,'pelvis')
+    return transition(z,joint_z('shin.'+side),H*.048,'shin.'+side,'thigh.'+side)
+   if part.startswith(('hand.','foot.')): return {part:1.}
+   return {'pelvis':1.}
+  for ob in rig_body:
+   world=ob.matrix_world.copy()
+   groups={}
+   for v in ob.data.vertices:
+    weights=body_weights(ob['ch_part'],(world @ v.co).z)
+    for name,weight in weights.items():
+     if weight<=0: continue
+     if name not in groups: groups[name]=ob.vertex_groups.new(name=name)
+     groups[name].add([v.index],weight,'REPLACE')
+   ob.parent=rig; ob.matrix_world=world
+   mod=ob.modifiers.new('CH Skeletal Deformation','ARMATURE'); mod.object=rig; mod.use_deform_preserve_volume=True
+ # The face and hair follow the head bone, preserving texture and UV.
  for ob in all_objs:
-  if ob in imported or ob.parent is not None: continue
+  if ob in rig_body or ob.parent is not None: continue
   world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone='head'; ob.matrix_world=world
  bpy.ops.object.select_all(action='DESELECT'); rig.select_set(True); bpy.context.view_layer.objects.active=rig
-if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_preview') in ('sway','walk'):
+ bpy.context.view_layer.update()
+def motion_keyframes(mode,settings,height):
+ # Each frame is sampled from periodic functions. Procedural estimates, not motion capture.
  import math
- scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1
- settings=params.get('motion_settings',{})
  def bounded(key,default,lo,hi):
-  try: return max(lo,min(hi,float(settings.get(key,default))))
+  try:
+   v=float(settings.get(key,default))
+   return max(lo,min(hi,v)) if math.isfinite(v) else default
   except (ValueError,TypeError): return default
- def pose_bone(name,rot,frame):
-  pb=rig.pose.bones.get(name)
-  if pb:
-   pb.rotation_mode='XYZ'; pb.rotation_euler=rot; pb.keyframe_insert(data_path='rotation_euler',frame=frame)
- if params.get('motion_preview')=='walk':
-  cycle=int(bounded('cycle',32,24,36)); stride=bounded('stride',.24,.12,.40); arms=bounded('arms',.16,0,.32)
-  scene.frame_end=cycle+1
-  # Procedural in-place alternating gait; values are template estimates, not recovered joint angles.
-  for i in range(0,cycle+1,3):
-   t=2*math.pi*i/cycle
-   for side,sign in [('L',1),('R',-1)]:
-    swing=math.sin(t)*sign; bend=max(0,-swing)*.32
-    pose_bone('thigh.'+side,(stride*swing,0,0),i+1)
-    pose_bone('shin.'+side,(bend,0,0),i+1)
-    pose_bone('upper_arm.'+side,(-arms*swing,0,0),i+1)
-   pose_bone('spine',(0,0,.035*math.sin(t)),i+1)
-  if cycle%3:
-   for side in ('L','R'):
-    for name in ('thigh','shin','upper_arm'): pose_bone(name+'.'+side,(0,0,0),cycle+1)
-   pose_bone('spine',(0,0,0),cycle+1)
- else:
-  scene.frame_end=49; amplitude=bounded('sway',.08,.0,.12)
-  for frame,angle in [(1,0),(13,amplitude),(25,0),(37,-amplitude),(49,0)]:
-   for name,amount in [('spine',angle),('chest',angle*.5),('head',-angle*.5)]:
-    pose_bone(name,(0,0,amount),frame)
+ cycle=int(bounded('cycle',32,24,42)) if mode=='walk' else 72
+ stride=bounded('stride',.24,.12,.40); arms=bounded('arms',.16,0,.32); sway=bounded('sway',.08,0,.12)
+ frames=[]
+ for i in range(cycle+1):
+  phase=2*math.pi*(i%cycle)/cycle
+  c=math.cos(phase); t=math.sin(phase); twice=math.sin(2*phase)
+  r={}; root_offset=(0.,0.,0.)
+  if mode=='walk':
+   root_offset=(height*.006*t,0.,height*.005*(1-math.cos(2*phase)))
+   r['pelvis']=(.012*twice,.055*c,.023*t)
+   r['spine']=(-.012*twice,-.035*c,-.016*t)
+   r['chest']=(.008*twice,-.03*c,-.009*t)
+   r['head']=(-.008*twice,.014*c,.01*t)
+   for side,offset in [('L',0.),('R',math.pi)]:
+    p=phase+offset; swing=math.cos(p); lift=max(0.,math.sin(p))**2
+    r['thigh.'+side]=(stride*swing,0,0)
+    r['shin.'+side]=(-(.055+.52*lift),0,0)
+    r['foot.'+side]=(-.14*swing+.18*lift,0,0)
+    r['upper_arm.'+side]=(-arms*swing,0,0)
+    r['forearm.'+side]=(.10+arms*.38*max(0.,-swing),0,0)
+    r['hand.'+side]=(.035*swing,0,0)
+  else:
+   root_offset=(height*.003*t*sway/.12,0.,0.)
+   r['pelvis']=(0,0,sway*.18*t)
+   r['spine']=(.012*twice,0,sway*.45*t)
+   r['chest']=(.017*twice,0,sway*.30*t)
+   r['neck']=(-.008*twice,0,-sway*.15*t)
+   r['head']=(-.012*twice,0,-sway*.28*t)
+  frames.append((i+1,root_offset,r))
+ return cycle,frames
+if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_preview') in ('sway','walk'):
+ scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1
+ cycle,frames=motion_keyframes(params['motion_preview'],params.get('motion_settings',{}),hi.z-lo.z)
+ scene.frame_end=cycle
+ # Closing pose keyed at cycle+1 but omitted from playback, eliminating duplicate frame.
+ pelvis=rig.pose.bones.get('pelvis')
+ for frame,offset,rots in frames:
+  if pelvis:
+   pelvis.location=pelvis.bone.matrix_local.to_3x3().inverted() @ Vector(offset)
+   pelvis.keyframe_insert(data_path='location',frame=frame)
+  for name,rot in rots.items():
+   pb=rig.pose.bones.get(name)
+   if pb:
+    pb.rotation_mode='XYZ'; pb.rotation_euler=rot; pb.keyframe_insert(data_path='rotation_euler',frame=frame)
+ action=rig.animation_data.action if rig.animation_data else None
+ if action:
+  action.name='CH Seamless Walk' if params['motion_preview']=='walk' else 'CH Seamless Idle'
+  for curve in getattr(action,'fcurves',()):
+   for k in curve.keyframe_points: k.interpolation='LINEAR'
+   curve.modifiers.new('CYCLES')
  scene.frame_set(1)
  def start_motion():
   for window in bpy.context.window_manager.windows:
@@ -667,12 +776,11 @@ for screen in bpy.data.screens:
   appearance['rig_preview']=bool(play or rig_enabled.get())
   if play: say('動畫預覽：'+('沿用已學習動作' if appearance['motion_settings']['learned'] else '尚無對應經驗，使用內建通用模板'))
   appearance.update(body_axis='auto',body_scale=1,body_neck=.12,body_depth=0)
-  if play and not appearance.get('base_body_obj'):
-   messagebox.showinfo('動畫預覽','目前動畫需要完整外部無頭 A 姿勢人體 OBJ。',parent=win); return
+  if play and not appearance.get('base_body_obj'): say('使用內建人體骨架與分區蒙皮，無需外部人體 OBJ')
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
  rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
- ttk.Checkbutton(controls,text='實驗骨架及自動蒙皮（外部 A 姿勢人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
+ ttk.Checkbutton(controls,text='啟用人物骨架（內建／外部人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
  ttk.Button(controls,text='站立動畫（Blender）',command=lambda:preview_character('sway')).pack(pady=4)
  ttk.Button(controls,text='步行動畫（Blender，原地）',command=lambda:preview_character('walk')).pack(pady=4)
@@ -1419,7 +1527,7 @@ def reference_thumbnail(item):
  import io, urllib.request
  url=item.get('thumbnail') or item.get('asset_url','')
  if not reference_https(url,'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.7 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
  limit=4*1024*1024
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
@@ -1444,7 +1552,7 @@ def reference_resolve_video(item):
  path=unquote(urlsplit(source).path)
  if not path.startswith('/wiki/File:') or len(path)>1024: raise ValueError('無法辨識 Commons 影片頁面')
  params={'action':'query','titles':path[len('/wiki/'):],'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiextmetadatafilter':'LicenseShortName','format':'json'}
- req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.7 (https://github.com/sp058107-tech/CityHearts-Studio)'})
+ req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)'})
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'commons.wikimedia.org'): raise ValueError('無效的 Commons 回應')
   raw=r.read(1024*1024+1)
@@ -1496,7 +1604,7 @@ def reference_video_bytes(item,cancel):
  formats={'video/webm':'matroska','video/mp4':'mov','video/ogg':'ogg','application/ogg':'ogg'}
  if not reference_https(url,'upload.wikimedia.org') or mime not in formats: raise ValueError('不支援的影片來源或格式')
  limit=16*1024*1024
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.7 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.8 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
  chunks=[]; size=0; end=time.monotonic()+35
  if cancel.is_set(): raise RuntimeError('已取消')
  with reference_opener().open(req,timeout=10) as r:
@@ -1983,6 +2091,9 @@ ttk.Label(left,text='本機 AI 辨識服務').pack(fill='x')
 ttk.Combobox(left,textvariable=ai_backend,values=['自動選擇','LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',pady=2)
 auto_blender=tk.BooleanVar(value=True)
 ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
+auto_motion=tk.StringVar(value='不播放')
+ttk.Label(left,text='生成後動作（選填）').pack(fill='x')
+ttk.Combobox(left,textvariable=auto_motion,values=['不播放','站立','原地步行'],state='readonly').pack(fill='x',pady=2)
 
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
