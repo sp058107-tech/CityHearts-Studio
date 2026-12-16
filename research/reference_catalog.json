@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "policy": {
     "default": "reference_only",
     "training": "explicit rights review required",
@@ -12,7 +12,8 @@
       "license_url",
       "review_status",
       "permitted_use"
-    ]
+    ],
+    "social": "No access bypass, bulk scraping or paid content collection; creator authorization and applicable platform terms required for ingestion; intimate imagery excluded from identity reconstruction."
   },
   "sources": [
     {
@@ -125,6 +126,92 @@
         "street market",
         "gym"
       ]
+    },
+    {
+      "name": "動漫插畫",
+      "queries": [
+        "anime character design",
+        "manga panel composition",
+        "cel shading",
+        "character turnaround",
+        "fantasy costume design"
+      ]
+    },
+    {
+      "name": "社群創作者",
+      "queries": [
+        "cosplay costume",
+        "portrait photography lighting",
+        "creator studio",
+        "fashion editorial",
+        "short video composition"
+      ]
+    }
+  ],
+  "social_sources": [
+    {
+      "name": "pixiv",
+      "url": "https://www.pixiv.net/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "X / Twitter",
+      "url": "https://x.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "Facebook",
+      "url": "https://www.facebook.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "Threads",
+      "url": "https://www.threads.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "Instagram",
+      "url": "https://www.instagram.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "OnlyFans",
+      "url": "https://onlyfans.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "ArtStation",
+      "url": "https://www.artstation.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
+    },
+    {
+      "name": "DeviantArt",
+      "url": "https://www.deviantart.com/",
+      "access": "manual_link_or_authorized_api",
+      "default_use": "reference_only",
+      "download": false,
+      "training": false
     }
   ]
 }
