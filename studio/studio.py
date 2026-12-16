@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.9'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.16.0'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -498,7 +498,29 @@ def analyze_photo(automatic=False,generate=False):
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
+def multimedia_center():
+ win=tk.Toplevel(root); win.title('AI 多媒體引擎管理中心'); win.geometry('760x540')
+ ttk.Label(win,text='多媒體引擎登錄與本機工具啟動（生成介面尚待串接）').pack(pady=8)
+ registry=[
+ ('語音','GPT-SoVITS / CosyVoice / XTTS'),('語音辨識','Whisper / Faster Whisper'),
+ ('音樂音效','MusicGen / AudioGen / ACE-Step'),('圖像','ComfyUI / Stable Diffusion / FLUX'),
+ ('動畫','LivePortrait / AnimateDiff'),('嘴型','MuseTalk / Wav2Lip'),
+ ('短片影片','Wan / LTX-Video / HunyuanVideo / CogVideoX'),('影片後製','FFmpeg'),
+ ('3D 人物','MICA / SMPL-X'),('3D 物件','Hunyuan3D / TripoSR')]
+ tree=ttk.Treeview(win,columns=('category','engines'),show='headings',height=12)
+ tree.heading('category',text='類型'); tree.heading('engines',text='規劃引擎')
+ tree.column('category',width=130); tree.column('engines',width=540)
+ for item in registry: tree.insert('', 'end',values=item)
+ tree.pack(fill='both',expand=True,padx=10)
+ status=tk.StringVar(value='尚未檢查')
+ ttk.Label(win,textvariable=status,wraplength=700).pack(pady=5)
+ def check():
+  status.set('FFmpeg：'+(shutil.which('ffmpeg') or 'PATH 未找到')+'；Ollama：'+(shutil.which('ollama') or 'PATH 未找到'))
+ ttk.Button(win,text='檢查本機命令列工具',command=check).pack(pady=3)
+ ttk.Button(win,text='開啟本機 ComfyUI（需先啟動）',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=3)
+ ttk.Button(win,text='關閉',command=win.destroy).pack(pady=3)
 tools={}
+ttk.Button(left,text='AI 多媒體引擎管理中心',command=multimedia_center).pack(fill='x',pady=2)
 ai_backend=tk.StringVar(value='自動選擇')
 ai_endpoint=tk.StringVar(value='http://127.0.0.1:8081/v1')
 ai_model=tk.StringVar(value='')
