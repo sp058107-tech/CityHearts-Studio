@@ -1,10 +1,17 @@
-import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, subprocess
+import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, subprocess, ssl
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.12'
+VERSION='0.12.1'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
+def secure_open(url,timeout):
+ ctx=ssl.create_default_context()
+ try:
+  import certifi
+  ctx.load_verify_locations(cafile=certifi.where())
+ except (ImportError,OSError,ssl.SSLError): pass
+ return urllib.request.urlopen(url,timeout=timeout,context=ctx)
 def ver(s):
  if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?',s): raise ValueError('版本格式錯誤')
  return tuple((list(map(int,s.split('.')))+[0,0])[:3])
@@ -85,13 +92,13 @@ def show(root,base,is_busy):
   try:
    u=source()
    if not u: messagebox.showinfo('尚未設定','請先設定更新來源網址'); return
-   with urllib.request.urlopen(u,timeout=15) as r: m=json.loads(r.read(100000))
+   with secure_open(u,timeout=15) as r: m=json.loads(r.read(100000))
    if ver(m['version'])<=ver(VERSION): messagebox.showinfo('更新','目前已是最新版本'); return
    if not m['url'].startswith('https://'): raise ValueError('下載網址必須為 HTTPS')
    if not messagebox.askyesno('發現新版',m['version']+'\n'+str(m.get('notes',''))+'\n下載？'): return
    with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'update.zip'
-    with urllib.request.urlopen(m['url'],timeout=30) as r: b=r.read(50_000_001)
+    with secure_open(m['url'],timeout=30) as r: b=r.read(50_000_001)
     if len(b)>50_000_000 or hashlib.sha256(b).hexdigest()!=m['sha256'].lower(): raise ValueError('更新檔大小或 SHA256 驗證失敗')
     p.write_bytes(b); apply(p)
   except Exception as e: messagebox.showerror('線上更新失敗',str(e))
