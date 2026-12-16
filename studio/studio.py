@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.11'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.12'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -156,7 +156,7 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
-def eye_preview(brows=False):
+def eye_preview(brows=False, hairstyle=None):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
  if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
@@ -166,6 +166,7 @@ def eye_preview(brows=False):
 from mathutils import Vector
 p=sys.argv[sys.argv.index('--')+1]
 brows='--brows' in sys.argv
+style=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--hair=')),None)
 bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
 bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
 objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
@@ -206,12 +207,29 @@ if brows:
   for i in range(17):
    t=i/16; dx=(t-.5)*r*1.8; zz=z+math.sqrt(max(0,r*r-dx*dx))*.72
    strand('Lash_'+label+'_'+str(i),[(x+dx,y,zz),(x+dx*1.1,y-r*.15,zz+r*.12),(x+dx*1.2,y-r*.22,zz+r*.25)],r*.012)
+if style:
+ import math
+ hm=mat('Hair',(.055,.035,.025))
+ cu=bpy.data.curves.new('Hair strands','CURVE'); cu.dimensions='3D'; cu.bevel_depth=w*.006; cu.bevel_resolution=2; cu.materials.append(hm)
+ for j in range(20):
+  theta=.18+j/19*1.35
+  for k in range(32):
+   phi=2*math.pi*k/32
+   x=mid.x+w*.49*math.sin(theta)*math.cos(phi)
+   y=mid.y+(hi.y-lo.y)*.49*math.sin(theta)*math.sin(phi)
+   z=mid.z+h*.53*math.cos(theta)
+   length=h*(.18 if style=='short' else .65)
+   if math.sin(phi)<-.35: length=h*.10
+   pts=[(x,y,z),(x*0.15+mid.x*.85+(x-mid.x)*.9,y,z-length*.35),(x,y+h*.04,z-length)]
+   sp=cu.splines.new('POLY'); sp.points.add(2)
+   for q,p in zip(sp.points,pts): q.co=(*p,1)
+ ob=bpy.data.objects.new('Hair_'+style,cu); bpy.context.collection.objects.link(ob)
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
    sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else []))
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else []))
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -240,6 +258,9 @@ if pts:
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
 tools={}
+hair_style=tk.StringVar(value='短髮')
+ttk.Combobox(left,textvariable=hair_style,values=['短髮','長髮'],state='readonly').pack(fill='x',pady=2)
+ttk.Button(left,text='3D 髮型預覽',command=lambda:eye_preview(True,'short' if hair_style.get()=='短髮' else 'long')).pack(fill='x',pady=2)
 ttk.Button(bar,text="眉毛睫毛預覽",command=lambda:eye_preview(True)).pack(side="right",padx=5)
 ttk.Button(bar,text="獨立眼球預覽",command=eye_preview).pack(side="right",padx=5)
 ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",padx=5)
