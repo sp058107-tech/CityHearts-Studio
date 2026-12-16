@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.16.0'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.16.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -498,6 +498,42 @@ def analyze_photo(automatic=False,generate=False):
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
+def image_workflow():
+ import queue, threading, urllib.request, uuid
+ from tkinter import filedialog
+ win=tk.Toplevel(root); win.title('AI 圖像生成 - ComfyUI'); win.geometry('650x440')
+ workflow=tk.StringVar(); status=tk.StringVar(value='請選擇 ComfyUI API 格式工作流程 JSON')
+ ttk.Label(win,text='ComfyUI 本機服務：127.0.0.1:8188').pack(pady=8)
+ ttk.Entry(win,textvariable=workflow).pack(fill='x',padx=12)
+ ttk.Button(win,text='選擇 API 工作流程',command=lambda:workflow.set(filedialog.askopenfilename(parent=win,filetypes=[('JSON','*.json')]))).pack(pady=5)
+ ttk.Label(win,text='正向提示詞（替換工作流程內的 {{PROMPT}}）').pack()
+ prompt=tk.Text(win,height=5); prompt.pack(fill='x',padx=12)
+ ttk.Label(win,textvariable=status,wraplength=610).pack(pady=8)
+ q=queue.Queue()
+ def submit():
+  path=workflow.get(); words=prompt.get('1.0','end').strip()
+  if not path: return
+  btn.configure(state='disabled'); status.set('正在提交本機生成任務…')
+  def worker():
+   try:
+    graph=json.loads(Path(path).read_text(encoding='utf-8-sig'))
+    if not isinstance(graph,dict) or not graph or not all(isinstance(n,dict) and 'class_type' in n for n in graph.values()): raise ValueError('請使用 ComfyUI Export API 格式，不是一般工作流程格式')
+    def replace(v):
+     if isinstance(v,str): return v.replace('{{PROMPT}}',words)
+     if isinstance(v,list): return [replace(x) for x in v]
+     if isinstance(v,dict): return {k:replace(x) for k,x in v.items()}
+     return v
+    req=urllib.request.Request('http://127.0.0.1:8188/prompt',data=json.dumps({'prompt':replace(graph),'client_id':str(uuid.uuid4())}).encode(),headers={'Content-Type':'application/json'})
+    with urllib.request.urlopen(req,timeout=30) as response: result=json.load(response)
+    q.put('已提交 ComfyUI 任務：'+str(result.get('prompt_id','未知'))+'；請在 ComfyUI 查看生成進度及輸出。')
+   except Exception as e: q.put('提交失敗：'+str(e))
+  threading.Thread(target=worker,daemon=True).start()
+  def poll_result():
+   try: status.set(q.get_nowait()); btn.configure(state='normal')
+   except queue.Empty: win.after(300,poll_result)
+  win.after(300,poll_result)
+ btn=ttk.Button(win,text='提交 AI 圖像生成',command=submit); btn.pack(pady=5)
+ ttk.Button(win,text='開啟 ComfyUI',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=5)
 def multimedia_center():
  win=tk.Toplevel(root); win.title('AI 多媒體引擎管理中心'); win.geometry('760x540')
  ttk.Label(win,text='多媒體引擎登錄與本機工具啟動（生成介面尚待串接）').pack(pady=8)
@@ -516,6 +552,7 @@ def multimedia_center():
  ttk.Label(win,textvariable=status,wraplength=700).pack(pady=5)
  def check():
   status.set('FFmpeg：'+(shutil.which('ffmpeg') or 'PATH 未找到')+'；Ollama：'+(shutil.which('ollama') or 'PATH 未找到'))
+ ttk.Button(win,text='AI 圖像生成',command=image_workflow).pack(pady=3)
  ttk.Button(win,text='檢查本機命令列工具',command=check).pack(pady=3)
  ttk.Button(win,text='開啟本機 ComfyUI（需先啟動）',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=3)
  ttk.Button(win,text='關閉',command=win.destroy).pack(pady=3)
