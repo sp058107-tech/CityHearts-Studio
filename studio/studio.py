@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.14'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.15'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -481,7 +481,7 @@ def analyze_photo(automatic=False,generate=False):
     if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
     resultbox.put(('progress','正在下載視覺模型，請勿關閉程式…'))
     try:
-     command('get','lmstudio-community/Qwen2.5-VL-3B-Instruct-GGUF@q4_k_m','--gguf','--yes',timeout=3600)
+     command('get','https://huggingface.co/lmstudio-community/Qwen2.5-VL-3B-Instruct-GGUF@Q4_K_M','--gguf','--yes',timeout=3600)
     except Exception as e:
      raise RuntimeError('視覺模型下載失敗（非 API 連線錯誤）。模型來源：https://huggingface.co/lmstudio-community/Qwen2.5-VL-3B-Instruct-GGUF；詳細原因：'+str(e)) from e
     models=get_models()
