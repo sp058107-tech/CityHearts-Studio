@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.0'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1152,6 +1152,7 @@ class ReferenceStore:
         self.db = self.root/"index.sqlite3"
         with sqlite3.connect(self.db) as c:
             c.execute("CREATE TABLE IF NOT EXISTS assets (sha TEXT PRIMARY KEY, path TEXT, category TEXT, source TEXT, creator TEXT, license TEXT, review TEXT, width INTEGER, height INTEGER)")
+            c.execute("UPDATE assets SET review='local' WHERE review='pending' AND COALESCE(license,'')='' AND (COALESCE(source,'')='' OR category='影片影格')")
     def import_image(self, path, category, source="", creator="", license=""):
         path = Path(path)
         if path.stat().st_size > 50*1024*1024:
@@ -1170,7 +1171,8 @@ class ReferenceStore:
             if c.execute("SELECT sha FROM assets WHERE sha=?", (sha,)).fetchone():
                 return sha, False
             dest.write_bytes(data)
-            c.execute("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)",(sha,str(dest),category,source,creator,license,"pending",w,h))
+            review="local" if not license and (not source or category=="影片影格") else "pending"
+            c.execute("INSERT INTO assets VALUES (?,?,?,?,?,?,?,?,?)",(sha,str(dest),category,source,creator,license,review,w,h))
         return sha, True
     def list_assets(self, category=None):
         with sqlite3.connect(self.db) as c:
@@ -1198,13 +1200,13 @@ def reference_center():
  category=tk.StringVar(value='人物')
  ttk.Combobox(win,textvariable=category,values=["人物","正面","背面","左側面","右側面","醫療","機電維修","餐飲","辦公","工業","教育","直播","網紅風格","古風","生活","動漫插畫","社群創作者"],state='readonly').pack(fill='x',padx=12,pady=6)
  tree=ttk.Treeview(win,columns=('category','name','size','review'),show='headings')
- for key,label,width in [('category','分類',100),('name','檔案',350),('size','尺寸',100),('review','授權審查',100)]:
+ for key,label,width in [('category','分類',100),('name','檔案',350),('size','尺寸',100),('review','來源狀態',120)]:
   tree.heading(key,text=label); tree.column(key,width=width)
  tree.pack(fill='both',expand=True,padx=12)
  def refresh():
   for item in tree.get_children(): tree.delete(item)
   for a in store.list_assets():
-   tree.insert('','end',iid=a['sha'],values=(a['category'],Path(a['path']).name,str(a['width'])+' × '+str(a['height']),'待審查'))
+   tree.insert('','end',iid=a['sha'],values=(a['category'],Path(a['path']).name,str(a['width'])+' × '+str(a['height']),'本機・免審查' if a['review']=='local' else '網路・待審查'))
  def add():
   paths=filedialog.askopenfilenames(parent=win,filetypes=[('圖片','*.jpg *.jpeg *.png *.webp')])
   errors=[]; count=0
@@ -1217,7 +1219,7 @@ def reference_center():
  ttk.Button(win,text='匯入本機參考圖片',command=add).pack(pady=4)
  ttk.Button(win,text='開啟本機資源資料夾',command=lambda:os.startfile(str(store.root))).pack(pady=4)
  ttk.Button(win,text='開啟 Commons 搜尋',command=lambda:webbrowser.open('https://commons.wikimedia.org/wiki/Special:MediaSearch?type=image')).pack(pady=4)
- ttk.Label(win,text='圖片僅儲存於本機；預設待授權審查，不自動訓練。').pack(pady=4)
+ ttk.Label(win,text='本機匯入免審查；網路素材保留授權檢查。圖片儲存於本機。').pack(pady=4)
  refresh()
 ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
 
