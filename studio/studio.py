@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.0'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -1112,6 +1112,26 @@ def reference_center():
  ttk.Label(win,text='圖片僅儲存於本機；預設待授權審查，不自動訓練。').pack(pady=4)
  refresh()
 ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
+
+def body_quality():
+ win=tk.Toplevel(root); win.title('CH-Body 網格品質檢查'); win.geometry('680x450')
+ output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=10,pady=10)
+ def inspect():
+  p=filedialog.askopenfilename(parent=win,filetypes=[('OBJ','*.obj')])
+  if not p:return
+  try:
+   from collections import Counter
+   v,f,uv=readobj(Path(p))
+   if len(v)==0 or len(f)==0 or not np.isfinite(v).all() or f.min()<0 or f.max()>=len(v): raise ValueError('無效網格')
+   edges=Counter(tuple(sorted((int(a),int(b)))) for tri in f for a,b in zip(tri,np.roll(tri,-1)))
+   area=np.linalg.norm(np.cross(v[f[:,1]]-v[f[:,0]],v[f[:,2]]-v[f[:,0]]),axis=1)/2
+   extent=np.ptp(v,axis=0)
+   lines=[str(p),'頂點：'+str(len(v)),'三角面：'+str(len(f)),'UV：'+str(uv),'XYZ 尺寸（原始模型單位）：'+str(extent),'邊界邊：'+str(sum(n==1 for n in edges.values())),'非流形邊（超過兩面）：'+str(sum(n>2 for n in edges.values())),'退化三角面：'+str(int(np.count_nonzero(area<=1e-12))),'注意：開放頸口及服裝邊界不一定是缺陷；本功能不自動修復。']
+   output.delete('1.0','end'); output.insert('end','\n'.join(lines))
+  except Exception as e: messagebox.showerror('檢查失敗',str(e),parent=win)
+ ttk.Button(win,text='選擇 OBJ 並檢查',command=inspect).pack(pady=6)
+ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
+
 
 tools={}
 ttk.Button(left,text='CH-Core AI 核心管理',command=core_center).pack(fill='x',pady=2)
