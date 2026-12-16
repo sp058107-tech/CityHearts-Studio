@@ -2,7 +2,7 @@ import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.9.1'
+VERSION='0.10'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
 def ver(s):
