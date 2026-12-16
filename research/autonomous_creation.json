@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "modes": [
+    "photo",
+    "video",
+    "text",
+    "web_reference"
+  ],
+  "character_cards": false,
+  "workflow": [
+    "local input validation",
+    "video keyframe extraction",
+    "visual analysis",
+    "licensed reference retrieval",
+    "base mesh selection",
+    "face and body reconstruction",
+    "materials",
+    "rigging",
+    "quality checks",
+    "preview"
+  ],
+  "reference_policy": {
+    "sources": [
+      "Wikimedia Commons",
+      "Openverse",
+      "Poly Haven",
+      "ambientCG"
+    ],
+    "require_license_metadata": true,
+    "allow_public_domain_and_compatible_licenses": true,
+    "no_private_or_restricted_scraping": true,
+    "keep_user_media_local": true
+  },
+  "ui": {
+    "manual_obj_required": false,
+    "advanced_axis_controls": false,
+    "one_click_goal": true
+  },
+  "status": "design specification; implementation pending"
+}
