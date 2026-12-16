@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.2'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.3'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -21,7 +21,7 @@ def choose():
  if not p:return
  try:
   im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); say('照片：'+p)
-  if auto_analysis.get(): root.after_idle(lambda:analyze_photo(True))
+
  except Exception as e: messagebox.showerror('照片錯誤',str(e))
 def readobj(p):
  v=[]; f=[]; uv=0
@@ -67,6 +67,11 @@ def wheel(e):
  global zoom; zoom=max(.25,min(5,zoom*(1.12 if e.delta>0 else .89))); schedule()
 canvas.bind('<Configure>',schedule); canvas.bind('<ButtonRelease-1>',release); canvas.bind('<Button-1>',down); canvas.bind('<B1-Motion>',motion); canvas.bind('<MouseWheel>',wheel)
 def run():
+ if busy:return
+ if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
+ if not (Path(mica.get())/'demo.py').is_file(): messagebox.showerror('錯誤','找不到 MICA demo.py'); return
+ analyze_photo(True,generate=True)
+def generate_face():
  global busy,jobphoto
  if busy:return
  if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
@@ -314,13 +319,20 @@ for screen in bpy.data.screens:
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
  ttk.Button(win,text='Blender 體型預覽',command=preview_body).pack(pady=12)
 appearance={}
-def analyze_photo(automatic=False):
+def analyze_photo(automatic=False,generate=False):
+ global busy
  if photo is None: messagebox.showwarning('提示','請先匯入人物照片'); return
  if busy: messagebox.showwarning('提示','請等待目前工作完成'); return
  win=tk.Toplevel(root); win.title('AI 照片辨識'); win.geometry('650x580')
  ttk.Label(win,text='使用本機 LM Studio 視覺模型；照片只傳送至本機服務').pack(pady=8)
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=8,pady=8)
  resultbox=queue.Queue(); source_photo=photo
+ if generate: busy=True; status.set('AI 生成：正在辨識照片')
+ def close():
+  global busy
+  if generate and not finished[0]: busy=False; status.set('已取消生成')
+  win.destroy()
+ finished=[False]; win.protocol('WM_DELETE_WINDOW',close)
  def worker(p):
   try:
    import urllib.request,base64,io
@@ -337,12 +349,18 @@ def analyze_photo(automatic=False):
    resultbox.put(('ok',answer))
   except Exception as e: resultbox.put(('error',str(e)))
  def check_result():
+  global busy
   if not win.winfo_exists(): return
   try: kind,val=resultbox.get_nowait()
   except queue.Empty: win.after(200,check_result); return
   output.delete('1.0','end'); output.insert('end',val if kind=='ok' else '辨識失敗：'+val+'\\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal')
   if kind=='ok' and automatic and photo==source_photo: apply_appearance(True)
+  if generate and not finished[0]:
+   finished[0]=True; busy=False
+   if photo!=source_photo: status.set('照片已變更，請重新生成'); return
+   if kind!='ok': status.set('AI 辨識失敗，生成已停止'); return
+   say('AI 辨識完成，開始 MICA 人臉生成'); generate_face()
  def begin():
   start.configure(state='disabled'); output.delete('1.0','end'); output.insert('end','正在辨識照片…')
   threading.Thread(target=worker,args=(source_photo,),daemon=True).start(); win.after(200,check_result)
@@ -374,8 +392,6 @@ def analyze_photo(automatic=False):
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
 tools={}
-auto_analysis=tk.BooleanVar(value=True)
-ttk.Checkbutton(left,text='匯入照片後自動 AI 辨識',variable=auto_analysis).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
