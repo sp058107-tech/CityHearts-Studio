@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.19.6'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.20.0'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -461,6 +461,15 @@ if '--full-body' in sys.argv and params.get('rig_preview') and body_path and 'im
   if ob in imported or ob.parent is not None: continue
   world=ob.matrix_world.copy(); ob.parent=rig; ob.parent_type='BONE'; ob.parent_bone='head'; ob.matrix_world=world
  bpy.ops.object.select_all(action='DESELECT'); rig.select_set(True); bpy.context.view_layer.objects.active=rig
+if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_preview')=='sway':
+ import math
+ scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1; scene.frame_end=49
+ for frame,angle in [(1,0),(13,.12),(25,0),(37,-.12),(49,0)]:
+  for name,amount in [('spine',angle),('chest',angle*.5),('head',-angle*.5)]:
+   pb=rig.pose.bones.get(name)
+   if pb:
+    pb.rotation_mode='XYZ'; pb.rotation_euler=(0,0,amount); pb.keyframe_insert(data_path='rotation_euler',frame=frame)
+ scene.frame_set(1)
 mid=(lo+hi)/2
 h=(hi-lo).length
 bpy.context.scene.unit_settings.system='METRIC'
@@ -604,10 +613,15 @@ for screen in bpy.data.screens:
   ttk.Scale(controls,from_=low,to=high,variable=var).pack(fill='x')
 
  def preview_character():
+  appearance['motion_preview']=motion.get()
+  appearance['rig_preview']=rig_enabled.get()
   appearance['body_axis']=axis.get()
   appearance.update({k:v.get() for k,v in adjustments.items()})
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
   eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
+ motion=tk.StringVar(value=appearance.get('motion_preview','none'))
+ ttk.Label(controls,text='實驗動畫：none 無 / sway 身體擺動').pack()
+ ttk.Combobox(controls,textvariable=motion,values=['none','sway'],state='readonly').pack()
  rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
  ttk.Checkbutton(controls,text='實驗骨架及自動蒙皮（外部 A 姿勢人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
@@ -1162,7 +1176,7 @@ def reference_center():
  try: store=ReferenceStore()
  except Exception as e: messagebox.showerror('資源庫錯誤',str(e),parent=win); win.destroy(); return
  category=tk.StringVar(value='人物')
- ttk.Combobox(win,textvariable=category,values=["人物","醫療","機電維修","餐飲","辦公","工業","教育","直播","網紅風格","古風","生活","動漫插畫","社群創作者"],state='readonly').pack(fill='x',padx=12,pady=6)
+ ttk.Combobox(win,textvariable=category,values=["人物","正面","背面","左側面","右側面","醫療","機電維修","餐飲","辦公","工業","教育","直播","網紅風格","古風","生活","動漫插畫","社群創作者"],state='readonly').pack(fill='x',padx=12,pady=6)
  tree=ttk.Treeview(win,columns=('category','name','size','review'),show='headings')
  for key,label,width in [('category','分類',100),('name','檔案',350),('size','尺寸',100),('review','授權審查',100)]:
   tree.heading(key,text=label); tree.column(key,width=width)
@@ -1205,6 +1219,15 @@ def body_quality():
   except Exception as e: messagebox.showerror('檢查失敗',str(e),parent=win)
  ttk.Button(win,text='選擇 OBJ 並檢查',command=inspect).pack(pady=6)
 ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
+def generation_center():
+ win=tk.Toplevel(root); win.title('CH-Core 人物生成工作流程'); win.geometry('620x440')
+ ttk.Label(win,text='人物生成工作流程（實驗版）').pack(pady=10)
+ for label,fn in [('1. 管理多視角參考照片',reference_center),('2. 匯入主要人臉照片',choose),('3. AI 辨識及人臉生成',run),('4. 人體、Morph、骨架與動畫',body_editor),('5. 檢查 OBJ 網格',body_quality)]:
+  ttk.Button(win,text=label,command=fn).pack(fill='x',padx=24,pady=6)
+ ttk.Label(win,text='多視角目前僅分類管理；人體需外部 OBJ。動畫需啟用實驗骨架。',wraplength=550).pack(pady=8)
+ ttk.Button(win,text='關閉',command=win.destroy).pack()
+ttk.Button(left,text='CH-Core 人物生成工作流程',command=generation_center).pack(fill='x',pady=2)
+
 
 
 tools={}
