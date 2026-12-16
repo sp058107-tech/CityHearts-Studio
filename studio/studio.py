@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.14.1'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -167,6 +167,9 @@ from mathutils import Vector
 p=sys.argv[sys.argv.index('--')+1]
 brows='--brows' in sys.argv
 style=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--hair=')),None)
+hair_rgb=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--haircolor=')),None)
+skin_rgb=next((a.split('=',1)[1] for a in sys.argv if a.startswith('--skincolor=')),None)
+def rgb(s): return tuple(int(s[i:i+2],16)/255 for i in (0,2,4))
 bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
 bpy.ops.wm.obj_import(filepath=p, forward_axis='NEGATIVE_Z', up_axis='Y')
 objs=[o for o in bpy.context.selected_objects if o.type=='MESH']
@@ -207,9 +210,13 @@ if brows:
   for i in range(17):
    t=i/16; dx=(t-.5)*r*1.8; zz=z+math.sqrt(max(0,r*r-dx*dx))*.72
    strand('Lash_'+label+'_'+str(i),[(x+dx,y,zz),(x+dx*1.1,y-r*.15,zz+r*.12),(x+dx*1.2,y-r*.22,zz+r*.25)],r*.012)
+if skin_rgb:
+ skin=mat('Estimated visible skin',rgb(skin_rgb))
+ for o in objs:
+  o.data.materials.clear(); o.data.materials.append(skin)
 if style:
  import math
- hm=mat('Hair',(.055,.035,.025))
+ hm=mat('Hair',rgb(hair_rgb) if hair_rgb else (.055,.035,.025))
  cu=bpy.data.curves.new('Hair strands','CURVE'); cu.dimensions='3D'; cu.bevel_depth=w*.006; cu.bevel_resolution=2; cu.materials.append(hm)
  for j in range(20):
   theta=.18+j/19*1.35
@@ -229,7 +236,7 @@ for screen in bpy.data.screens:
   if area.type=='VIEW_3D':
    sp=area.spaces.active; sp.shading.color_type='MATERIAL'; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*2,0.001)
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else []))
+ subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') else []))
  say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -305,6 +312,7 @@ for screen in bpy.data.screens:
 """,encoding='utf-8')
   subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
  ttk.Button(win,text='Blender 體型預覽',command=preview_body).pack(pady=12)
+appearance={}
 def analyze_photo():
  if photo is None: messagebox.showwarning('提示','請先匯入人物照片'); return
  if busy: messagebox.showwarning('提示','請等待目前工作完成'); return
@@ -321,7 +329,7 @@ def analyze_photo():
    if not model: raise ValueError('請先在 LM Studio 載入支援圖片的視覺模型')
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。'
+   prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。'
    data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
    req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
    with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
@@ -339,6 +347,25 @@ def analyze_photo():
  def save():
   p=filedialog.asksaveasfilename(parent=win,defaultextension='.txt',filetypes=[('文字報告','*.txt')])
   if p: Path(p).write_text(output.get('1.0','end-1c'),encoding='utf-8')
+ def apply_appearance():
+  import re
+  try:
+   raw=output.get('1.0','end-1c').strip()
+   if raw.startswith('```'): raw=raw.split('\\n',1)[1].rsplit('```',1)[0]
+   data=json.loads(raw).get('appearance',{})
+   if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
+   new={}
+   if data.get('hair_style') in ('short','long'): new['hair_style']=data['hair_style']
+   for key in ('hair_color','skin_color'):
+    val=data.get(key)
+    if isinstance(val,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',val): new[key]=val
+   if not new: raise ValueError('沒有可套用的可見外觀參數')
+   if not messagebox.askyesno('確認套用',json.dumps(new,ensure_ascii=False,indent=2)+'\\n膚色會在髮型預覽中暫時取代照片材質，原模型不會修改。',parent=win): return
+   appearance.clear(); appearance.update(new)
+   if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
+   messagebox.showinfo('完成','已套用預覽參數，請開啟 3D 髮型預覽。',parent=win)
+  except Exception as e: messagebox.showerror('套用失敗',str(e),parent=win)
+ ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance).pack(pady=5)
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
 tools={}
