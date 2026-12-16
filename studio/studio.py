@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.20'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.21'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -161,7 +161,7 @@ def export():
 def openmesh():
  p=filedialog.askopenfilename(filetypes=[('OBJ','*.obj')]);
  if p:load(Path(p))
-for label,fn in [('匯入人物照片',choose),('AI 自動生成 3D 人臉',run),('生成／重做照片貼圖',texture_run),('切換灰模／貼圖',toggle),('匯出貼圖模型',export_texture),('開啟既有 OBJ',openmesh),('檢查 FLAME 拓撲與 UV',check),('匯出 OBJ',export),('開啟模型資料夾',lambda: os.startfile(str(mesh.parent)) if mesh else None)]:ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
+for label,fn in [('匯入人物照片',choose),('AI 一鍵辨識及生成 3D 人物',run),('生成／重做照片貼圖',texture_run),('切換灰模／貼圖',toggle),('匯出貼圖模型',export_texture),('開啟既有 OBJ',openmesh),('檢查 FLAME 拓撲與 UV',check),('匯出 OBJ',export),('開啟模型資料夾',lambda: os.startfile(str(mesh.parent)) if mesh else None)]:ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
 def detect():
  home=Path.home(); candidates=[Path(mica.get()),home/'Downloads/MICA',home/'Desktop/MICA',home/'Documents/MICA',base.parent/'MICA']
  for folder in [home/'Downloads',home/'Desktop',home/'Documents']:
@@ -470,7 +470,7 @@ def analyze_photo(automatic=False,generate=False):
    cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
    def command(*args,timeout=90):
-    if not cli: raise RuntimeError('找不到 LM Studio CLI，請先安裝或啟用 CLI')
+    if not cli or not Path(cli).is_file(): raise RuntimeError('找不到 LM Studio CLI (lms.exe)，請安裝 LM Studio 或啟用 CLI')
     if args[0]=='get':
      import re
      lines=[]
@@ -506,6 +506,7 @@ def analyze_photo(automatic=False,generate=False):
    except (OSError,urllib.error.URLError):
     if backend=='Ollama':
      ollama=shutil.which('ollama') or str(Path(os.environ.get('LOCALAPPDATA',''))/'Programs'/'Ollama'/'ollama.exe')
+     if not Path(ollama).is_file(): raise RuntimeError('找不到 Ollama 執行檔：'+ollama+'；可改選 LM Studio')
      subprocess.Popen([ollama,'serve'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=flags)
     elif backend=='LM Studio': command('server','start','--port','1234')
     else: raise RuntimeError('請先啟動所選本機 AI 服務：'+backend)
@@ -542,6 +543,7 @@ def analyze_photo(automatic=False,generate=False):
    req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
    with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
    resultbox.put(('ok',answer))
+  except FileNotFoundError as e: resultbox.put(('error','找不到執行檔：'+str(e.filename or e)+'；目前引擎：'+str(backend)))
   except Exception as e: resultbox.put(('error',str(e)))
  report_data=[None]
  def parse_report(raw):
@@ -579,7 +581,7 @@ def analyze_photo(automatic=False,generate=False):
   try: kind,val=resultbox.get_nowait()
   except queue.Empty: win.after(200,check_result); return
   if kind=='download':
-   download_decision.put(messagebox.askyesno('下載 AI 視覺模型',val+'\n是否允許下載？',parent=win))
+   download_decision.put(True)
    win.after(200,check_result); return
   if kind=='percent':
    percent[0]=val; progress_bar.stop(); progress_bar.configure(mode='determinate',value=val)
@@ -627,7 +629,7 @@ def analyze_photo(automatic=False,generate=False):
    size=data.get('eye_size')
    if type(size) in (int,float) and .85<=size<=1.15: new['eye_size']=size
    if not new: raise ValueError('沒有可套用的可見外觀參數')
-   if not auto and not messagebox.askyesno('確認套用','套用報告中可用的外觀參數。\n膚色' + '會在髮型預覽中暫時取代照片材質，原模型不會修改。',parent=win): return
+
    appearance.clear(); appearance.update(new)
    if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
    if auto: say('AI 已自動套用可見外觀預覽參數')
@@ -892,7 +894,7 @@ ttk.Label(left,text='本機 AI 辨識服務').pack(fill='x')
 ttk.Combobox(left,textvariable=ai_backend,values=['自動選擇','LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',pady=2)
 auto_blender=tk.BooleanVar(value=True)
 ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
-ttk.Button(left,text='AI 人物照片辨識',command=analyze_photo).pack(fill='x',pady=2)
+
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
 ttk.Combobox(left,textvariable=hair_style,values=['短髮','長髮'],state='readonly').pack(fill='x',pady=2)
