@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.11'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.17.12'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -441,7 +441,10 @@ def analyze_photo(automatic=False,generate=False):
     resultbox.put(('download','需要下載 Qwen2.5-VL-3B 量化視覺模型，可能需要數 GB 磁碟空間及網路流量。'))
     if not download_decision.get(timeout=180): raise RuntimeError('已取消模型下載')
     resultbox.put(('progress','正在下載視覺模型，請勿關閉程式…'))
-    command('get','qwen2.5-vl-3b@q4_k_m','--yes',timeout=3600)
+    try:
+     command('get','lmstudio-community/Qwen2.5-VL-3B-Instruct-GGUF@q4_k_m','--gguf','--yes',timeout=3600)
+    except Exception as e:
+     raise RuntimeError('視覺模型下載失敗（非 API 連線錯誤）。模型來源：https://huggingface.co/lmstudio-community/Qwen2.5-VL-3B-Instruct-GGUF；詳細原因：'+str(e)) from e
     models=get_models()
     model=next((m['id'] for m in models if vision(m)),None)
     if not model: raise RuntimeError('下載後尚未偵測到視覺模型，請確認 LM Studio 模型清單')
@@ -476,7 +479,7 @@ def analyze_photo(automatic=False,generate=False):
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
-    if not messagebox.askyesno('AI 辨識無法連線','請確認 LM Studio Local Server 已啟動（127.0.0.1:1234）。\n是否先略過外觀辨識，繼續 MICA 人臉及貼圖生成？',parent=win): return
+    if not messagebox.askyesno('AI 辨識失敗','請查看辨識視窗中的詳細錯誤。\n是否先略過外觀辨識，繼續 MICA 人臉及貼圖生成？',parent=win): return
     appearance.clear(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
