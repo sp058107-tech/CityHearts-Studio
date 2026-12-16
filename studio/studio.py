@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.2'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.15.3'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -370,21 +370,32 @@ def analyze_photo(automatic=False,generate=False):
   try:
    import urllib.request,base64,io
    endpoint='http://127.0.0.1:1234/v1'
+   import urllib.error
+   cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
+   flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
+   def command(*args,timeout=90):
+    if not cli: raise RuntimeError('找不到 LM Studio CLI，請先安裝或啟用 CLI')
+    r=subprocess.run([cli,*args],capture_output=True,text=True,encoding='utf-8',errors='replace',timeout=timeout,creationflags=flags)
+    if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip() or 'LM Studio 指令失敗')
+    return r.stdout
    def get_models():
     with urllib.request.urlopen(endpoint+'/models',timeout=3) as r: return json.load(r)['data']
    try: models=get_models()
    except (OSError,urllib.error.URLError):
-    cli=shutil.which('lms') or next((str(p) for p in (Path.home()/'.lmstudio'/'bin'/'lms.exe',Path.home()/'.lmstudio'/'bin'/'lms') if p.is_file()),None)
-    if not cli: raise RuntimeError('找不到 LM Studio lms CLI，請先啟用 LM Studio CLI 或手動啟動 Local Server')
-    flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
-    subprocess.run([cli,'server','start','--port','1234'],capture_output=True,text=True,timeout=45,creationflags=flags)
+    command('server','start','--port','1234')
     for attempt in range(20):
      try: models=get_models(); break
      except (OSError,urllib.error.URLError): time.sleep(1)
-    else: raise RuntimeError('LM Studio 自動啟動後仍無法連線，請確認 Local Server 設定')
-
-   model=next((m['id'] for m in models if m.get('id') and not any(x in m['id'].lower() for x in ('embed','rerank'))),None)
-   if not model: raise ValueError('請先在 LM Studio 載入支援圖片的視覺模型')
+    else: raise RuntimeError('LM Studio 自動啟動後仍無法連線')
+   def vision(m):
+    name=str(m.get('id','')).lower()
+    return any(x in name for x in ('qwen2-vl','qwen2.5-vl','qwen3-vl','llava','minicpm-v','gemma-3','gemma3','internvl','pixtral','vision'))
+   model=next((m['id'] for m in models if vision(m)),None)
+   if not model: raise RuntimeError('沒有偵測到已下載的相容視覺模型，請先在 LM Studio 下載一個視覺模型，例如 Qwen2.5-VL-3B')
+   if cli:
+    loaded=command('ps','--json')
+    if model.lower() not in loaded.lower():
+     command('load',model,'--context-length','4096',timeout=180)
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
    prompt='以繁體中文分析照片中主要人物的可見外觀，輸出 JSON。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
