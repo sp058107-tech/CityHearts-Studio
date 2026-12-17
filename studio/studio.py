@@ -103,14 +103,26 @@ ttk.Label(preview_actions,text='拖曳旋轉｜滾輪縮放').pack(side='left')
 ttk.Button(preview_actions,text='3D 人物編輯',command=lambda:body_editor()).pack(side='right')
 log=tk.Text(root,height=5,wrap='word'); log.pack(fill='x',padx=8,pady=8)
 def say(s): log.insert('end',str(s)+'\n'); log.see('end')
+photo_revision=0
+def clear_generated_face():
+ global mesh,vertices,faces,colors,textured,cached_colors,preview_atlas,jobphoto
+ mesh=vertices=faces=colors=textured=cached_colors=preview_atlas=jobphoto=None
+ canvas.delete('all')
+def set_source_photo(path):
+ global photo,photo_revision,auto_preview_pending
+ p=Path(path)
+ with Image.open(p) as source:
+  im=ImageOps.exif_transpose(source).convert('RGB')
+ im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text='')
+ photo=p; photo_revision+=1; auto_preview_pending=False
+ clear_generated_face()
+ appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references()
+ status.set('已匯入新照片，等待辨識'); say('照片：'+str(p)); return True
 def choose():
- global photo,mesh,vertices,faces,colors,textured,cached_colors
  if busy: messagebox.showinfo('提示','請等待目前工作完成再切換照片'); return
- p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')]);
+ p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')])
  if not p:return
- try:
-  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); mesh=vertices=faces=colors=textured=cached_colors=None; canvas.delete('all'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references(); say('照片：'+p); return True
-
+ try: return set_source_photo(p)
  except Exception as e: messagebox.showerror('照片錯誤',str(e))
 def readobj(p):
  v=[]; f=[]; uv=0
@@ -227,7 +239,7 @@ auto_preview_pending=False
 # The mother preset is shared between the main window and character editor.
 mother_preset=tk.StringVar(value='女性母模')
 def preview_selected_mother(settings=None):
- cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','brow_color','top_color','bottom_color','garment_type','top_style','neckline','garment_pattern','show_rig','material_preview') if k in appearance}
+ cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','brow_color','top_color','bottom_color','garment_type','top_style','bottom_style','neckline','garment_pattern','hair_fringe','show_rig','material_preview') if k in appearance}
  if settings: cfg.update(settings)
  style={'短髮':'short','長髮':'long','盤髮／髮髻':'updo','馬尾':'ponytail','編髮':'braided','光頭':'bald'}.get(hair_style.get(),appearance.get('hair_style'))
  if style: cfg['hair_style']=style
@@ -239,7 +251,7 @@ def preview_selected_mother(settings=None):
   if p.is_file() and (p.parent/'kpt68.npy').is_file():
    cfg['face_obj']=str(p)
    t=globals().get('textured')
-   if t is not None and (Path(t).parent/'skin.png').is_file(): cfg['face_atlas']=str(Path(t).parent/'skin.png')
+   if t is not None and Path(t).parent.parent.resolve()==p.parent.resolve() and (Path(t).parent/'skin.png').is_file(): cfg['face_atlas']=str(Path(t).parent/'skin.png')
  if cfg.get('motion') in ('forward','turn'):
   say('CH-Human 尚未驗證前進及轉身，使用原地動作測試。')
   cfg['motion']='walk' if cfg['motion']=='forward' else 'sway'
@@ -274,14 +286,15 @@ def run():
  if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
  if not (Path(mica.get())/'demo.py').is_file():
   say('找不到 MICA，將只辨識可見外觀並預覽母模，不生成人臉。')
- analyze_photo(True,generate=True)
+ clear_generated_face(); analyze_photo(True,generate=True)
 def generate_face():
  global busy,jobphoto
  if busy:return
  if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
  m=Path(mica.get());
  if not (m/'demo.py').is_file():messagebox.showerror('錯誤','找不到 MICA demo.py');return
- busy=True; status.set('正在生成人臉，請稍候'); job=base/'projects'/time.strftime('%Y%m%d_%H%M%S'); src=job/'input'; out=job/'output'; src.mkdir(parents=True,exist_ok=True); out.mkdir(); ImageOps.exif_transpose(Image.open(photo)).convert('RGB').save(src/'face.jpg'); jobphoto=src/'face.jpg'
+ import uuid
+ clear_generated_face(); busy=True; status.set('正在生成人臉，請稍候'); job=base/'projects'/(time.strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex[:10]); src=job/'input'; out=job/'output'; src.mkdir(parents=True,exist_ok=False); out.mkdir(); ImageOps.exif_transpose(Image.open(photo)).convert('RGB').save(src/'face.jpg'); jobphoto=src/'face.jpg'; say('新人物工作資料夾：'+job.name)
  def worker():
   try:
    env=os.environ.copy(); env['PYTHONUNBUFFERED']='1'; p=subprocess.Popen([sys.executable,'-u','demo.py','-i',str(src),'-o',str(out)],cwd=m,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));
@@ -315,8 +328,11 @@ def poll():
 def texture_run():
  global busy
  if busy or mesh is None:return
- ref=mesh.parent.parent.parent/'input'/'face.jpg'
- if not ref.exists(): ref=photo
+ ref=None
+ if jobphoto is not None and jobphoto.is_file():
+  try: mesh.resolve().relative_to(jobphoto.parent.parent.resolve()/'output'); ref=jobphoto
+  except ValueError: pass
+ if ref is None: ref=photo
  if ref is None: messagebox.showwarning('提示','請匯入與模型相同的照片'); return
  busy=True; status.set('正在定位五官及生成投影貼圖'); m=mesh
  def worker():
@@ -546,6 +562,50 @@ def prepare_human_assets(cache,preset,progress=lambda *_:None,fetch=None):
  (cache/'SOURCE.txt').write_text('MakeHuman core assets: CC0 1.0 Universal\nhttps://www.makehumancommunity.org/about/license.html\nhttps://github.com/makehumancommunity/makehuman/tree/'+CH_HUMAN_COMMIT+'/makehuman/data\nOnly geometry/morph targets/rig/weights. No MakeHuman program code; no photographs.\n',encoding='utf-8')
  return cache
 
+def read_human_silhouette(source,preset):
+ # Only read already verified, local CC0 geometry. No network activity here.
+ source=Path(source); names=['base.obj']+[v+'-'+preset+'-young.target' for v in ('african','asian','caucasian')]
+ data={}
+ for name in names:
+  raw=(source/name).read_bytes()
+  if human_blob_sha(raw)!=CH_HUMAN_SOURCES[name][1]: raise ValueError('母模快取不符')
+  data[name]=raw.decode('utf-8')
+ v=[]; f=[]; group=''
+ for line in data['base.obj'].splitlines():
+  a=line.split()
+  if not a: continue
+  if a[0]=='v': v.append([float(x) for x in a[1:4]])
+  elif a[0]=='g': group=a[1]
+  elif a[0]=='f' and group=='body': f.append([int(x.split('/')[0])-1 for x in a[1:]])
+ v=np.asarray(v,dtype=float); f=np.asarray(f,dtype=int)
+ if v.shape!=(19158,3) or f.shape!=(13378,4): raise ValueError('母模網格格式不符')
+ for name in names[1:]:
+  for line in data[name].splitlines():
+   a=line.split()
+   if a and not a[0].startswith('#'): v[int(a[0])]+=np.array(list(map(float,a[1:])))/3
+ ids=np.unique(f); lookup=np.zeros(len(v),dtype=int); lookup[ids]=np.arange(len(ids))
+ return v[ids],lookup[f]
+def human_silhouette_image(geometry,settings,w,h,side=False):
+ v,f=geometry; v=v.copy()
+ height=float(settings[0])/100
+ lo,hi=v.min(0),v.max(0)
+ v=(v-[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2])*(height/(hi[1]-lo[1]))
+ z=v[:,1]/height; x=v[:,0]/height
+ central=np.clip((.33-np.abs(x))/.16,0,1); width=np.ones(len(v))
+ for val,ref,center,radius in zip(settings[1:5],(40,34,28,36),(.81,.72,.61,.51),(.064,.077,.065,.075)):
+  ratio=max(.78,min(1.25,float(val)/ref)); width+=(ratio-1)*np.exp(-((z-center)/radius)**2)*central
+ v[:,0]*=width
+ delta=max(-.055,min(.055,float(settings[6])-.47)); pivot=.52
+ v[:,1]=height*np.where(z<=pivot,z*(pivot+delta)/pivot,(pivot+delta)+(z-pivot)*(1-pivot-delta)/(1-pivot))
+ # Orthographic silhouette only: no anatomy shading, skin or photo textures.
+ scale=max(1.,min((h-64)/2.05,(w-24)/max(.55,np.ptp(v[:,2 if side else 0])*1.08)))
+ x=v[:,2] if side else v[:,0]; floor=h-26
+ xy=np.rint(np.c_[w/2+x*scale,floor-v[:,1]*scale]).astype(int)
+ im=Image.new('RGB',(max(2,w),max(2,h)),'#202733'); d=ImageDraw.Draw(im)
+ for poly in xy[f]: d.polygon(poly.reshape(-1).tolist(),fill='#b6a28f')
+ d.line((12,floor,w-12,floor),fill='#77808c')
+ return im
+
 def preview_human_template(preset,settings):
  global busy
  if busy: messagebox.showinfo('提示','請等待目前的工作完成'); return
@@ -689,13 +749,31 @@ def make_mesh(name,face_data,materials):
  return ob,ids
 # Separate editable clothes; the original body remains unchanged and contiguous.
 body,ids=make_mesh('CH-Human Body',groups['body'],[skin]); body['ch_continuous_body']=True
+# Clothing comes from independent helper topology, never from deleting skin.
+sleeve=params.get('top_style','long_sleeve')
+garment=params.get('garment_type')
+bottom_style=params.get('bottom_style','pants')
+neckline=params.get('neckline','round')
 def collar_face(face):
  center=sum((world[v] for v,_ in face),Vector())/len(face)
- # Open the helper suit at the neck without deleting shoulder fabric.
- # The mouth of the neckline is a bounded central cut, not a skin mesh cut.
- x=abs(center.x)/height
- return not (x<.105 and center.z/height>.817+.025*min(1,x/.105))
+ x=abs(center.x)/height; z=center.z/height
+ edge=.817+.025*min(1,x/.105)
+ if neckline in ('v_neck','open_front') and center.y<0: edge-=.032*max(0,1-x/.075)
+ if neckline=='high_neck': edge+=.012
+ if x<.105 and z>edge: return False
+ if garment not in ('robe','dress'):
+  if sleeve=='sleeveless' and z>.53:
+   arm_w=sum(sum(w for name,w in weights[v].items() if name.startswith(('upperarm','lowerarm'))) for v,_ in face)/len(face)
+   if x>.112 or (x>.095 and arm_w>.36): return False
+  if sleeve=='short_sleeve' and x>.159 and z>.47: return False
+ if bottom_style=='shorts' and garment not in ('robe','dress') and z<.33: return False
+ return True
 outfit,clothids=make_mesh('CH Training Outfit',[f for f in groups['helper-tights'] if collar_face(f)],[top,bottom])
+for poly in outfit.data.polygons:
+ # Unknown lower-body clothing remains a neutral, clearly separate test garment.
+ if poly.center.z/height<.575: poly.material_index=1
+outfit['ch_sleeve']=sleeve if garment not in ('robe','dress') else 'long_sleeve'
+outfit['ch_bottom_style']=bottom_style
 outfit['ch_independent_clothing']=True
 # Smooth the trimmed neckline in a few local passes; leave the skin, UV
 # topology and weighting untouched. A single material avoids a jagged waist
@@ -704,7 +782,7 @@ edges=Counter(tuple(sorted((a,b))) for p in outfit.data.polygons for a,b in zip(
 border=defaultdict(set)
 for (a,b),count in edges.items():
  if count==1: border[a].add(b); border[b].add(a)
-collar_ids=[i for i,n in border.items() if len(n)==2 and abs(outfit.data.vertices[i].co.x)<height*.14 and outfit.data.vertices[i].co.z>height*.78]
+collar_ids=[i for i,n in border.items() if len(n)==2 and ((abs(outfit.data.vertices[i].co.x)<height*.14 and outfit.data.vertices[i].co.z>height*.78) or (sleeve in ('sleeveless','short_sleeve') and abs(outfit.data.vertices[i].co.x)>height*.085 and outfit.data.vertices[i].co.z>height*.53))]
 for _ in range(4):
  updates={i:outfit.data.vertices[i].co.lerp(sum((outfit.data.vertices[j].co for j in border[i]),Vector())/2,.49) for i in collar_ids}
  for i,co in updates.items(): outfit.data.vertices[i].co=co
@@ -715,7 +793,7 @@ from mathutils.bvhtree import BVHTree
 skin_bvh=BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],[tuple(p.vertices) for p in body.data.polygons])
 for v in outfit.data.vertices:
  v.co+=v.normal*(.009 if v.index in collar_ids else .0035)
- if v.co.z>height*.78 and abs(v.co.x)<height*.15:
+ if (v.co.z>height*.78 and abs(v.co.x)<height*.15) or v.index in collar_ids:
   q,n,_,d=skin_bvh.find_nearest(v.co)
   if q is not None and d<.04:
    clearance=(v.co-q).dot(n)
@@ -812,13 +890,32 @@ def fit_local_face():
  # displacement; the eyes, mouth interior, ears, neck and cranium stay intact.
  def smooth(x):
   x=max(0.,min(1.,x)); return x*x*(3-2*x)
+ # A source jaw can vary between photos. Preserve eye positions and the neck:
+ # only valid ordered left/right jaw pairs drive a small lateral correction.
+ contours=[]
+ for j in range(2,8):
+  left,right=convert(k[j]),convert(k[16-j])
+  level=(left.z+right.z)/2
+  half=abs(left.x-right.x)/2
+  if not (height*.878<level<target_eye.z-height*.009 and height*.017<half<height*.050): continue
+  near=[abs(q.x) for q in old if abs(q.z-level)<height*.005 and q.y<target_eye.y+height*.02]
+  if near and max(near)>height*.015: contours.append((level,max(.83,min(1.17,half/max(near)))))
+ contours.sort()
+ valid_contour=len(contours)>=3 and contours[-1][0]-contours[0][0]>height*.014
+ def lateral(q):
+  if not valid_contour or q.z<height*.876 or q.z>target_eye.z-height*.009: return 0.
+  ratio=float(np.interp(q.z,[p[0] for p in contours],[p[1] for p in contours]))
+  fade=smooth((q.z/height-.876)/.018)*smooth((target_eye.z/height-.009-q.z/height)/.018)
+  face=smooth((target_eye.y+height*.022-q.y)/(height*.037))
+  return max(-height*.004,min(height*.004,q.x*(ratio-1)*fade*face))
  changes={}; samples={}
  for i,q in enumerate(old):
   if q.z<height*.871 or q.z>height*.972 or abs(q.x)>height*.051 or q.y>target_eye.y+height*.010: continue
   start=Vector((q.x,q.y-height*.25,q.z)); direction=Vector((0,1,0))
   own,_,_,_=old_bvh.ray_cast(start,direction)
   if own is None or abs(own.y-q.y)>height*.003: continue
-  hit,_,_,_=source_bvh.ray_cast(start,direction)
+  dx=lateral(q)
+  hit,_,_,_=source_bvh.ray_cast(start+Vector((dx,0,0)),direction)
   if hit is None or abs(hit.y-q.y)>height*.05: continue
   edge=smooth((q.z/height-.871)/.016)*smooth((.972-q.z/height)/.016)*smooth((.051-abs(q.x)/height)/.016)
   edge*=smooth((target_eye.y+height*.010-q.y)/(height*.026))
@@ -827,23 +924,23 @@ def fit_local_face():
   eye_mask=smooth((d-.65)/.55)
   weight=edge*eye_mask
   if weight<.003: continue
-  delta=max(-height*.006,min(height*.006,hit.y-q.y))*.55*weight
-  changes[i]=delta
+  delta=max(-height*.006,min(height*.006,hit.y-q.y))*.70*weight
+  changes[i]=Vector((dx*weight,delta,0))
   # The MICA baker writes planar x/y UVs, using the neutral skin atlas for
   # hidden areas. We use UVs only on the visible front with feathered mask.
-  uvx=(q.x/factor+eye[0]-v[:,0].min())/ext[0]
+  uvx=((q.x+dx*weight)/factor+eye[0]-v[:,0].min())/ext[0]
   uvy=((q.z-target_eye.z)/sz+eye[1]-v[:,1].min())/ext[1]
-  if 0<=uvx<=1 and 0<=uvy<=1: samples[i]=(uvx,uvy,weight)
+  if 0<=uvx<=1 and 0<=uvy<=1: samples[i]=(uvx,uvy,min(1.,edge*1.35)*smooth((d-.32)/.45))
  if len(changes)<100: raise ValueError('insufficient frontal overlap')
  # Smooth scalar displacement across the fixed mesh, including fixed border.
  adj=defaultdict(list)
  for e in body.data.edges:
   a,b=e.vertices; adj[a].append(b); adj[b].append(a)
  for _ in range(3):
-  changes={i:.55*d+.45*sum(changes.get(j,0.) for j in adj[i])/max(1,len(adj[i])) for i,d in changes.items()}
+  changes={i:.55*d+.45*sum((changes.get(j,Vector((0,0,0))) for j in adj[i]),Vector((0,0,0)))/max(1,len(adj[i])) for i,d in changes.items()}
  # Reject a fit if local polygons become degenerate or fold substantially.
  def apply(scale):
-  for i,d in changes.items(): body.data.vertices[i].co.y=old[i].y+d*scale
+  for i,d in changes.items(): body.data.vertices[i].co=old[i]+d*scale
   body.data.update()
  bad=False
  for strength in (1.,.5,.25):
@@ -857,7 +954,7 @@ def fit_local_face():
  if bad:
   apply(0.); raise ValueError('front deformation failed geometry check')
  body['ch_face_fit_vertices']=len(changes)
- body['ch_face_fit_max_m']=max(abs(d*strength) for d in changes.values())
+ body['ch_face_fit_max_m']=max((d*strength).length for d in changes.values()); body['ch_face_contour_fit']=bool(valid_contour)
  body['ch_face_fit']='bounded frontal MICA transfer; original topology'
  # Optional baked face atlas. Never import a second head mesh, or map
  # a photograph to the back of the head. Match the rest of skin to neutral atlas.
@@ -871,7 +968,9 @@ def fit_local_face():
    im.pack()
    pix=np.empty(len(im.pixels),dtype=np.float32); im.pixels.foreach_get(pix)
    pix=pix.reshape(im.size[1],im.size[0],4)
-   def sample(u,v): return np.clip(pix[min(im.size[1]-1,max(0,round(v*(im.size[1]-1)))),min(im.size[0]-1,max(0,round(u*(im.size[0]-1)))),:3],0,1)
+   def sample(u,v):
+    rgb=np.clip(pix[min(im.size[1]-1,max(0,round(v*(im.size[1]-1)))),min(im.size[0]-1,max(0,round(u*(im.size[0]-1)))),:3],0,1)
+    return np.where(rgb<=.04045,rgb/12.92,((rgb+.055)/1.055)**2.4) if im.colorspace_settings.name=='sRGB' else rgb
    neutral=sample(.003,.997); skin.diffuse_color=(*neutral,1)
    nodes=skin.node_tree.nodes; links=skin.node_tree.links
    bs=nodes.get('Principled BSDF'); bs.inputs['Base Color'].default_value=(*neutral,1)
@@ -976,7 +1075,7 @@ def template_hair():
  basecolor=color('hair_color',(.035,.021,.014))
  hm=material('CH Hair - '+style,basecolor,.38)
  for k in range(3):
-  materials.append(material('CH Hair strand '+str(k),tuple(min(1,max(0,c*(.76+k*.22))) for c in basecolor),.54))
+  materials.append(material('CH Hair strand '+str(k),tuple(min(1,max(0,c*(.92+k*.08))) for c in basecolor),.54))
  count=80; rows=22
  # Orient azimuth 0 toward the face, pi toward the back. The front is higher
  # than the temples and nape; a smooth directional part breaks symmetry.
@@ -1014,21 +1113,62 @@ def template_hair():
    for j in range(segments):
     a=start+i*segments+j; b=start+i*segments+(j+1)%segments
     hf.append((a,b,b+segments,a+segments))
+ def lock(path,rx,ry,segments=14,rings=30):
+  start=len(hv)
+  for i in range(rings+1):
+   t=i/rings; pos=path(t)
+   factor=(.14+.86*min(1.,t*6))*(.86+.14*math.sin(math.pi*t))*(1-.96*t**6)
+   for j in range(segments):
+    a=2*math.pi*j/segments
+    hv.append(pos+Vector((rx*factor*math.cos(a),ry*factor*math.sin(a),0)))
+  for i in range(rings):
+   for j in range(segments):
+    a=start+i*segments+j; b=start+i*segments+(j+1)%segments
+    hf.append((a,b,b+segments,a+segments))
+  hf.append(tuple(reversed(range(start,start+segments))))
+  hf.append(tuple(range(start+rings*segments,start+(rings+1)*segments)))
+ def front_surface(x,z,minimum_y):
+  q,_,_,_=original_bvh.ray_cast(Vector((x,-height*.35,z)),Vector((0,1,0)))
+  return min(minimum_y,q.y-height*.008) if q is not None else minimum_y
  if style=='updo':
   ellipsoid(centre+Vector((0,height*.034,height*.052)),height*.033,height*.036,height*.030)
- elif style in ('long','ponytail','braided'):
-  # Separate back locks, shaped behind the shoulders; avoid claiming cloth or
-  # long-hair simulation in an initial preview.
-  for j in range(7 if style=='long' else 3):
-   n=7 if style=='long' else 3
-   x=(j-(n-1)/2)*height*(.014 if style=='long' else .008)
-   ellipsoid(Vector((x,centre.y+height*.048,eye.z-height*.112)),height*(.018 if style=='long' else .013),height*.020,height*.15)
+ elif style=='long':
+  # Loose straight hair with rear and visible forward locks on both sides.
+  for j in range(9):
+   x=(j-4)*height*.011
+   ellipsoid(Vector((x,centre.y+height*.047,eye.z-height*.106)),height*.018,height*.021,height*.145)
+  for side in (-1,1):
+   for j in range(5):
+    root=scalp(side*(.48+j*.105),.43)
+    def trail(t,side=side,j=j,root=root):
+     x_end=side*height*(.063+j*.0035)
+     x=root.x+(x_end-root.x)*(1-(1-t)**3)+side*height*.007*math.sin(math.pi*t)
+     z=root.z+(eye.z-height*(.206+j*.0035)-root.z)*t
+     y0=root.y+(eye.y-height*.017-root.y)*min(1,t*3)
+     y=front_surface(x,z,y0) if t>.16 else y0
+     blend=min(1.,max(0.,(t-.16)/.2))
+     return Vector((x,y0*(1-blend)+y*blend,z))
+    lock(trail,height*.0115,height*.0065)
+ elif style in ('ponytail','braided'):
+  for j in range(3):
+   x=(j-1)*height*.008
+   ellipsoid(Vector((x,centre.y+height*.048,eye.z-height*.112)),height*.013,height*.020,height*.15)
+ # Fringe is separate from hair style; it follows actual forehead surface.
+ if params.get('hair_fringe') in ('straight','side') and style in ('long','short','ponytail','braided'):
+  for j in range(17):
+   x0=(j-8)*height*.00375
+   def fringe(t,x0=x0,j=j):
+    x=x0*(.57+.43*t)+(height*.009*t if params.get('hair_fringe')=='side' else 0)
+    z=eye.z+height*(.067-.052*t-.0015*math.sin(j*1.9)*t)
+    y=front_surface(x,z,eye.y-height*.018)
+    return Vector((x,y,z))
+   lock(fringe,height*.0047,height*.004,12,20)
  mesh=bpy.data.meshes.new('CH Procedural Hair'); mesh.from_pydata(hv,[],hf); mesh.update()
  ob=bpy.data.objects.new('CH Hair - '+style,mesh); bpy.context.collection.objects.link(ob)
  for m in materials: mesh.materials.append(m)
  for p in mesh.polygons:
   p.use_smooth=True; p.material_index=(p.index%count//5)%3
- ob['ch_hair_style']=style; ob['ch_hair_origin']='procedural approximation'
+ ob['ch_hair_style']=style; ob['ch_hair_fringe']=params.get('hair_fringe','none'); ob['ch_hair_origin']='procedural approximation'
  vg=ob.vertex_groups.new(name='head'); vg.add(list(range(len(hv))),1,'REPLACE')
  mod=ob.modifiers.new('CH head follow','ARMATURE'); mod.object=rig; ob.parent=rig
  return ob
@@ -1115,7 +1255,7 @@ if mode in ('sway','walk'):
  scene.frame_set(1)
 scene.unit_settings.system='METRIC'
 scene['ch_human_mode']=face_fit_status
-scene['ch_human_result']=('服裝：長袍／裙裝示意（未重建刺繡或布料運動）；' if robe_object else '')+('MICA 正面局部網格融合成功' if body.get('ch_face_fit_vertices') else '使用原始母模；未融合人臉（'+face_fit_status+'）')+('；照片貼圖已套用' if body.get('ch_face_texture') else '；無照片貼圖')+('；髮型：'+hair_object.get('ch_hair_style','') if hair_object else '；無髮型')
+scene['ch_human_result']=('服裝：長袍／裙裝示意（未重建刺繡或布料運動）；' if robe_object else '服裝：'+outfit['ch_sleeve']+'；')+('MICA 正面局部網格融合成功' if body.get('ch_face_fit_vertices') else '使用原始母模；未融合人臉（'+face_fit_status+'）')+('；照片貼圖已套用' if body.get('ch_face_texture') else '；無照片貼圖')+('；髮型：'+hair_object.get('ch_hair_style','') if hair_object else '；無髮型')
 scene['ch_human_profile']=gender
 scene['ch_human_qa']='single continuous 13380-vertex, 13378-quad watertight body'
 bpy.ops.object.select_all(action='DESELECT')
@@ -2244,33 +2384,19 @@ def body_editor(win=None):
  specs=[('身高 cm',140,200,165),('肩寬 cm',30,55,40),('胸部寬度 cm',24,48,34),('腰部寬度 cm',20,45,28),('臀部寬度 cm',26,50,36),('手臂粗細倍率',.65,1.5,1),('腿部長度比例',.40,.55,.47)]
  vals=[]; labels=[]
  angle=tk.StringVar(value='正面')
+ geometry_cache={}
  def redraw(*args):
   if len(vals)!=7:return
   h,shoulder,chest,waist,hip,arm,leg=[v.get() for v in vals]
-  view.delete('all'); w=view.winfo_width(); ht=view.winfo_height()
-  scale=max(.1,min((ht-70)/210,(w-40)/85)); cx=w/2; floor=ht-30
-  side=angle.get()=='側面'
-  def oval(x,z,rx,rz,depth=None):
-   if side: x=0; rx=depth if depth is not None else rx
-   view.create_oval(cx+(x-rx)*scale,floor-(z+rz)*scale,cx+(x+rx)*scale,floor-(z-rz)*scale,fill='#b6a28f',outline='#796c60',width=1)
-  def limb(x1,z1,x2,z2,r):
-   if side:x1=x2=0
-   view.create_line(cx+x1*scale,floor-z1*scale,cx+x2*scale,floor-z2*scale,fill='#b6a28f',width=max(1,int(2*r*scale)),capstyle='round')
-  pelvis=h*leg; sh=h*.80
-  for sign in (-1,1):
-   x=sign*hip*.25
-   limb(x,pelvis,x,pelvis*.52,h*.052); limb(x,pelvis*.52,x,h*.045,h*.034)
-   oval(x,h*.025,h*.035,h*.025,h*.065)
-  oval(0,pelvis,hip/2,h*.09,h*.085)
-  oval(0,pelvis+h*.10,waist/2,h*.09,h*.065)
-  oval(0,(sh+pelvis)/2+h*.06,chest/2,(sh-pelvis)*.38,h*.085)
-  for sign in (-1,1):
-   x=sign*shoulder/2; ex=x+sign*h*.035; wx=x+sign*h*.055
-   limb(x,sh,ex,h*.60,h*.032*arm); limb(ex,h*.60,wx,h*.44,h*.025*arm)
-   oval(wx,h*.415,h*.023*arm,h*.04,h*.018*arm)
-  oval(0,h*.85,h*.033,h*.055,h*.035); oval(0,h*.935,h*.058,h*.065,h*.071)
-  view.create_line(15,floor, w-15,floor,fill='#77808c')
-  view.create_text(w/2,15,text='即時比例示意（非最終 3D 網格）',fill='white')
+  view.delete('all'); w=max(2,view.winfo_width()); ht=max(2,view.winfo_height())
+  preset='male' if mother_preset.get()=='男性母模' else 'female'
+  try:
+   if preset not in geometry_cache: geometry_cache[preset]=read_human_silhouette(base/'assets'/'CH-Human'/CH_HUMAN_COMMIT[:12],preset)
+   im=human_silhouette_image(geometry_cache[preset],[h,shoulder,chest,waist,hip,arm,leg],w,ht,angle.get()=='側面')
+   view.image=ImageTk.PhotoImage(im); view.create_image(0,0,anchor='nw',image=view.image)
+   view.create_text(w/2,15,text='CH-Human 實際網格輪廓',fill='white')
+  except Exception:
+   view.create_text(w/2,ht/2,text='首次預覽共用母模後，\n將在此顯示真實網格輪廓。',fill='white',width=max(60,w-20))
   view.create_text(w/2,ht-12,text=f'身高 {h:.1f} cm ｜ {angle.get()}',fill='white')
  def changed(x,out):
   out.configure(text=f'{float(x):.2f}'); redraw()
@@ -2304,7 +2430,7 @@ def body_editor(win=None):
  ttk.Label(second,text='人物動作').pack(side='left',padx=(0,4))
  ttk.Combobox(second,textvariable=motion_choice,values=['靜止','站立','原地步行','前進步行','轉身'],state='readonly',width=11).pack(side='left',fill='x',expand=True)
  ttk.Label(controls,text='CH-Human 母模').pack(anchor='w',padx=8,pady=4)
- ttk.Combobox(controls,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly').pack(fill='x',padx=8,pady=2)
+ gender_select=ttk.Combobox(controls,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly'); gender_select.pack(fill='x',padx=8,pady=2); gender_select.bind('<<ComboboxSelected>>',redraw)
  ttk.Label(controls,text='共用母模：完整連續網格、官方蒙皮及獨立測試服。無照片也可預覽；有效 MICA 人臉可局部融合；舊版拼接預覽僅供比較。',wraplength=270).pack(padx=8,pady=4)
  ttk.Label(controls,text='母模支援身高、肩胸腰臀外形與腿長變化；手臂粗細暫用原始形態。',wraplength=270).pack(padx=8,pady=3)
  ttk.Label(controls,text='人體比例').pack(anchor='w',padx=8,pady=4)
@@ -2418,7 +2544,7 @@ for screen in bpy.data.screens:
   smile_strength.set(appearance.get('expression_strength',.65))
   for key,(var,choices,default) in clothing_vars.items(): var.set(next((label for label,val in choices.items() if val==appearance.get(key)),default))
   redraw()
- win.sync_appearance=sync_appearance
+ win.sync_appearance=sync_appearance; win.on_show=redraw
  ttk.Label(controls,text='預設隱藏骨架，可在 Blender 大綱視窗重新顯示。',wraplength=270).pack(pady=2)
  ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
  ttk.Label(controls,text='預覽共用一個 Blender 視窗；更換人物前請先另存需要保留的場景。',wraplength=270).pack(pady=4)
@@ -2426,11 +2552,14 @@ appearance={}
 # Two distinct observations of the same local image. Unknown values remain
 # unknown; arbitrary numeric ratios must never become anatomy or clothing.
 PHOTO_ANALYSIS_FIELDS={
+ 'hair_check':('hair_structure','hair_fringe','hair_color'),
  'head':('hair_style','hair_color','hair_length','hair_amount','face_shape','eye_shape_size','iris_color','brow_color','lash_visibility','nose_shape','lip_shape','skin_color','head_accessories'),
  'clothing':('scope','body_proportion','top_color','top_style','garment_type','neckline','garment_pattern','bottom_color','bottom_style','accessories'),
 }
 PHOTO_ENUMS={
  'hair_style':('short','long','updo','ponytail','braided','bald'),
+ 'hair_structure':('loose_past_shoulders','loose_above_shoulders','visible_bun','visible_tail','visible_braid','shaved'),
+ 'hair_fringe':('straight','side','none'),
  'hair_length':('short','medium','long'),
  'hair_amount':('sparse','medium','full'),
  'face_shape':('oval','round','square','heart','long','diamond'),
@@ -2453,7 +2582,7 @@ def photo_analysis_prompt(part):
  keys=PHOTO_ANALYSIS_FIELDS[part]
  schema={key:None for key in keys}
  instructions=(
-  '只看照片中主要人物的頭部：髮髻與綁髮不是短髮；看不到髮尾就不可估計長度。頭飾與髮色分開。暗光黑髮勿猜成紫色。只辨識清晰可見的五官。'
+  '請逐項觀察本張照片本身，不套用範例人物。hair_style 只看實際髮流：披在肩胸的散髮選 long；短於肩的散髮選 short；只有看見固定髮髻時才選 updo；馬尾與編髮要看到綁束；不清楚填 null。頭飾與髮色分開，勿把高光當白髮。看不到髮尾就不估計長度。只辨識可見五官。'
   if part=='head' else
   '只看主要人物實際可見服裝、構圖與外部輪廓。古裝長袍（robe）、刺繡及花紋可獨立分類。上半身照片不能填下身服裝或完整身形；遮擋肢體不猜測。')
  allowed='；'.join(key+': '+', '.join(PHOTO_ENUMS[key]) for key in keys if key in PHOTO_ENUMS)
@@ -2546,6 +2675,30 @@ def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
    observations.update(report)
    if candidates: observations.setdefault('_review',{}).update({k:v for k,v in candidates.items() if k not in report})
   except Exception as e: warnings.append(label+'：'+str(e))
+ # Independent structure check: deliberately uses different terminology and
+ # never includes the previous hairstyle answer in the request.
+ progress('正在複核髮流與瀏海')
+ structure={'loose_past_shoulders':'long','loose_above_shoulders':'short','visible_bun':'updo','visible_tail':'ponytail','visible_braid':'braided','shaved':'bald'}
+ try:
+  check=request('hair_check','只看目前這一張圖的頭髮，忽略服裝與臉部。散髮越過肩膀 = loose_past_shoulders；散髮到肩膀以上 = loose_above_shoulders；明確可見盤成髮髻 = visible_bun；明確看到綁束馬尾 = visible_tail；明確看到辮子 = visible_braid；明確剃光 = shaved。請勿把未綁的長直髮誤當作髮髻。額前齊瀏海 straight，側分瀏海 side，沒有瀏海 none。不確定填 null，髮色從最深的可見髮區估計。只輸出 JSON：'+json.dumps({'hair_structure':None,'hair_fringe':None,'hair_color':None}))
+  new_style=structure.get(check.get('hair_structure'))
+  previous=observations.get('hair_style')
+  if new_style:
+   if previous and previous!=new_style: warnings.append('髮型初判與髮流複核不同，採用具體髮流分類 '+new_style)
+   observations['hair_style']=new_style
+   if new_style=='long': observations['hair_length']='long'
+   if new_style=='bald':
+    for k in ('hair_length','hair_amount','hair_color','hair_fringe'): observations.pop(k,None)
+   else:
+    if check.get('hair_fringe'): observations['hair_fringe']=check['hair_fringe']
+    if check.get('hair_color'): observations['hair_color']=check['hair_color']
+   if '_review' in observations: observations['_review'].pop('hair_style',None)
+  elif previous in ('updo','ponytail','braided'):
+   observations.setdefault('_review',{})['hair_style']=observations.pop('hair_style')
+   warnings.append('未複核出綁束髮流，盤髮／馬尾／辮髮保留待確認')
+ except Exception as exc:
+  if observations.get('hair_style') in ('updo','ponytail','braided'): observations.setdefault('_review',{})['hair_style']=observations.pop('hair_style')
+  warnings.append('髮流複核失敗：'+str(exc))
  if not observations and warnings: raise ValueError('；'.join(warnings))
  return observations,warnings
 
@@ -2554,10 +2707,12 @@ def photo_preview_parameters(report):
  # labels as numerical morphs; robe/dress use generic stationary presets.
  new={k:report[k] for k in PHOTO_COLORS if k in report}
  if report.get('hair_style') in PHOTO_ENUMS['hair_style']: new['hair_style']=report['hair_style']
+ if report.get('hair_fringe') in PHOTO_ENUMS['hair_fringe']: new['hair_fringe']=report['hair_fringe']
  if report.get('garment_type') in ('robe','dress'): new['garment_type']=report['garment_type']
  if report.get('top_style') in PHOTO_ENUMS['top_style'] and report.get('garment_type') not in ('robe','dress'):
   new['top_style']=report['top_style']
  if report.get('bottom_style') in PHOTO_ENUMS['bottom_style']: new['bottom_style']=report['bottom_style']
+ if report.get('neckline') in PHOTO_ENUMS['neckline']: new['neckline']=report['neckline']
  return new
 
 def analyze_photo(automatic=False,generate=False):
@@ -2592,7 +2747,7 @@ def analyze_photo(automatic=False,generate=False):
    progress_text.set(phase[0]+(' ｜ '+str(n)+'%' if n is not None else '')+' ｜ 預估剩餘時間：'+remaining)
   win.after(500,tick)
  win.after(500,tick)
- resultbox=queue.Queue(); source_photo=photo
+ resultbox=queue.Queue(); source_photo=photo; source_revision=photo_revision
  selected_backend=ai_backend.get(); custom_endpoint=ai_endpoint.get().strip(); preferred_model=ai_model.get().strip()
  download_decision=queue.Queue()
  if generate: busy=True; status.set('AI 生成：正在辨識照片')
@@ -2716,13 +2871,13 @@ def analyze_photo(automatic=False,generate=False):
  report_data=[None]
  def show_report(data):
   import re
-  names={'scope':'照片可見範圍','hair_style':'髮型','hair_color':'髮色（估計）','hair_length':'可見髮長','hair_amount':'可見髮量','face_shape':'臉型','eye_shape_size':'眼型','iris_color':'虹膜顏色（估計）','brow_color':'眉毛顏色（估計）','lash_visibility':'睫毛','nose_shape':'鼻型','lip_shape':'唇型','skin_color':'膚色（估計）','head_accessories':'頭部配件','body_proportion':'可見全身輪廓','garment_type':'服裝類型','top_color':'上衣顏色（估計）','top_style':'上衣袖型','neckline':'領口','garment_pattern':'服裝花紋','bottom_color':'下身服裝顏色（估計）','bottom_style':'下身款式','accessories':'配件'}
-  words={'head':'頭部特寫','upper_body':'上半身','full_body':'全身','lower_body':'下半身','long':'長','short':'短','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭','medium':'中等','full':'豐厚','sparse':'稀疏','oval':'橢圓','round':'圓形','square':'方形','heart':'心形','diamond':'菱形','almond':'杏眼','narrow':'細長','hooded':'上眼皮覆蓋','visible':'可見','not_clear':'無法確認','straight':'直鼻','rounded':'圓鼻頭','upturned':'微翹','broad':'較寬','thin':'較薄','slender':'纖細','athletic':'運動型','headpiece':'頭飾','hairpin':'髮簪','hat':'帽子','earrings':'耳飾','none_visible':'未見','shirt':'襯衫','tshirt':'T 恤','sweater':'毛衣','jacket':'外套','dress':'洋裝','robe':'長袍／古裝','blouse':'上衣','other':'其他','short_sleeve':'短袖','long_sleeve':'長袖','sleeveless':'無袖','v_neck':'V 領','high_neck':'高領','collared':'翻領','open_front':'開襟','solid':'素色','floral':'花卉','embroidered':'刺繡','striped':'條紋','plaid':'格紋','mixed':'混合花紋','pants':'長褲','shorts':'短褲','skirt':'裙裝','belt':'腰帶','jewelry':'首飾','bag':'包袋'}
+  names={'scope':'照片可見範圍','hair_style':'髮型','hair_fringe':'瀏海','hair_color':'髮色（估計）','hair_length':'可見髮長','hair_amount':'可見髮量','face_shape':'臉型','eye_shape_size':'眼型','iris_color':'虹膜顏色（估計）','brow_color':'眉毛顏色（估計）','lash_visibility':'睫毛','nose_shape':'鼻型','lip_shape':'唇型','skin_color':'膚色（估計）','head_accessories':'頭部配件','body_proportion':'可見全身輪廓','garment_type':'服裝類型','top_color':'上衣顏色（估計）','top_style':'上衣袖型','neckline':'領口','garment_pattern':'服裝花紋','bottom_color':'下身服裝顏色（估計）','bottom_style':'下身款式','accessories':'配件'}
+  words={'head':'頭部特寫','upper_body':'上半身','full_body':'全身','lower_body':'下半身','long':'長','short':'短','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭','side':'側分瀏海','none':'無瀏海','medium':'中等','full':'豐厚','sparse':'稀疏','oval':'橢圓','round':'圓形','square':'方形','heart':'心形','diamond':'菱形','almond':'杏眼','narrow':'細長','hooded':'上眼皮覆蓋','visible':'可見','not_clear':'無法確認','straight':'直鼻','rounded':'圓鼻頭','upturned':'微翹','broad':'較寬','thin':'較薄','slender':'纖細','athletic':'運動型','headpiece':'頭飾','hairpin':'髮簪','hat':'帽子','earrings':'耳飾','none_visible':'未見','shirt':'襯衫','tshirt':'T 恤','sweater':'毛衣','jacket':'外套','dress':'洋裝','robe':'長袍／古裝','blouse':'上衣','other':'其他','short_sleeve':'短袖','long_sleeve':'長袖','sleeveless':'無袖','v_neck':'V 領','high_neck':'高領','collared':'翻領','open_front':'開襟','solid':'素色','floral':'花卉','embroidered':'刺繡','striped':'條紋','plaid':'格紋','mixed':'混合花紋','pants':'長褲','shorts':'短褲','skirt':'裙裝','belt':'腰帶','jewelry':'首飾','bag':'包袋'}
   output.delete('1.0','end')
   try:
    im=Image.open(source_photo); im.thumbnail((180,180)); output.report_photo=ImageTk.PhotoImage(im); output.image_create('end',image=output.report_photo); output.insert('end',chr(10))
   except Exception: pass
-  output.insert('end','AI 人物外觀分析'+chr(10)+'兩階段可見特徵估計；待確認候選值會保留但不自動套用。'+chr(10)*2)
+  output.insert('end','AI 人物外觀分析'+chr(10)+'五官、服裝與髮流複核；待確認候選值會保留但不自動套用。'+chr(10)*2)
   for key,label in names.items():
    value=data.get(key); pending=False
    if value is None:
@@ -2731,7 +2886,7 @@ def analyze_photo(automatic=False,generate=False):
    if isinstance(value,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',value):
     tag='color_'+key; output.tag_configure(tag,background=value,foreground=value); output.insert('end',label+'：'); output.insert('end','    ',tag); output.insert('end',chr(10))
    else:
-    display=words.get(value,'無法確認') if isinstance(value,str) else '無法確認'
+    display=('齊瀏海' if key=='hair_fringe' and value=='straight' else words.get(value,'無法確認')) if isinstance(value,str) else '無法確認'
     output.insert('end',label+'：'+display+chr(10))
  def check_result():
   global busy,auto_preview_pending
@@ -2757,14 +2912,14 @@ def analyze_photo(automatic=False,generate=False):
    except Exception: kind='error'; val='辨識結果格式不完整，請重新辨識'; progress_text.set('辨識失敗'); progress_bar.configure(value=0)
   if kind!='ok': output.delete('1.0','end'); output.insert('end', '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
-  if photo==source_photo:
+  if photo==source_photo and photo_revision==source_revision:
    if reference_session[0] is online_cancel:
     if kind=='ok': auto_reference_search(report_data[0],reference_endpoint,reference_model)
     else: reset_online_references('原始照片辨識失敗，未啟動線上參考')
    if kind=='ok' and automatic: apply_appearance(True)
   if generate and not finished[0]:
    finished[0]=True; busy=False
-   if photo!=source_photo: status.set('照片已變更，請重新生成'); return
+   if photo!=source_photo or photo_revision!=source_revision: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
     output.insert('end','\n\n已略過外觀辨識，繼續處理人臉（如有 MICA）並預覽共用母模。'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person()
@@ -2783,7 +2938,7 @@ def analyze_photo(automatic=False,generate=False):
   if p: Path(p).write_text(output.get('1.0','end-1c'),encoding='utf-8')
  def apply_appearance(auto=False):
   import re
-  if photo!=source_photo: messagebox.showwarning('提示','照片已變更，請重新辨識',parent=win); return
+  if photo!=source_photo or photo_revision!=source_revision: messagebox.showwarning('提示','照片已變更，請重新辨識',parent=win); return
   try:
    data=report_data[0]
    if not isinstance(data,dict): raise ValueError('尚無有效辨識結果')
@@ -2791,7 +2946,7 @@ def analyze_photo(automatic=False,generate=False):
     if messagebox.askyesno('確認候選外觀','是否將報告中標為待確認的候選值也套用？請先確認照片中的顏色與髮型。',parent=win):
      data={**data['_review'],**data}
    new=photo_preview_parameters(data)
-   for k in (*PHOTO_COLORS,'hair_style','top_style','bottom_style','garment_type','eye_size'): appearance.pop(k,None)
+   for k in (*PHOTO_COLORS,'hair_style','hair_fringe','top_style','bottom_style','garment_type','neckline','eye_size'): appearance.pop(k,None)
    appearance.update(new); workspace.sync_person()
    hair_style.set({'short':'短髮','long':'長髮','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭'}.get(new.get('hair_style'),'依照片自動'))
    if not new:
@@ -3816,9 +3971,7 @@ def generation_center(win=None):
     if busy:
      report.insert('end','目前有生成工作，請稍後重新選擇影片。\n'); continue
     try:
-     p=Path(msg[1]); im=Image.open(p); im.thumbnail((280,330))
-     preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text='')
-     photo=p; appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references()
+     set_source_photo(msg[1])
      report.insert('end','已選擇清晰人臉影格，啟動人臉生成。\n'); run()
     except Exception as e: report.insert('end',str(e)+'\n')
    else: report.insert('end',msg+'\n')
