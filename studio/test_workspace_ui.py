@@ -1,0 +1,174 @@
+"""Widget-independent regression tests for the unified main-window navigation."""
+import ast
+import queue
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+SOURCE = Path(__file__).with_name("studio.py")
+TREE = ast.parse(SOURCE.read_text(encoding="utf-8"))
+NODES = {n.name:n for n in TREE.body if isinstance(n,(ast.ClassDef,ast.FunctionDef))}
+PAGES = {
+    "body_editor", "body_quality", "generation_center", "core_center", "model_center",
+    "core_tasks", "multimedia_center", "image_workflow", "ai_settings",
+    "reference_center", "online_reference_center", "reference_memory_center", "design_reference_center",
+}
+
+
+class Var:
+    def __init__(self, value=None, **kw): self.val=value
+    def get(self): return self.val
+    def set(self, value): self.val=value
+    def trace_add(self, *args): pass
+
+
+class Widget:
+    next_id=0
+    def __init__(self, parent=None, **kw):
+        Widget.next_id+=1
+        self.id=f"widget{Widget.next_id}"
+        self.master=parent
+        self.children=[]
+        self.kw=kw
+        self.bindings={}
+        self.entries=[]
+        self._selected=None
+        self.destroyed=False
+        if parent: parent.children.append(self)
+    def __str__(self): return self.id
+    def bind(self,name,callback,**kw): self.bindings[name]=callback
+    def pack(self,**kw): pass
+    def grid(self,**kw): pass
+    def columnconfigure(self,*a,**kw): pass
+    def add(self,child,**kw):
+        self.entries.append(str(child))
+        if self._selected is None: self._selected=str(child)
+    def select(self,child=None):
+        if child is not None: self._selected=str(child)
+        return self._selected
+    def winfo_children(self): return [x for x in self.children if not x.destroyed]
+    def destroy(self): self.destroyed=True
+    def winfo_exists(self): return not self.destroyed
+    def after(self,*a,**kw): pass
+    def after_idle(self,*a,**kw): pass
+    def configure(self,**kw): self.kw.update(kw)
+    def create_window(self,*a,**kw): return 1
+    def get_children(self): return []
+    def selection(self): return ()
+    def selection_set(self,*a): pass
+    def curselection(self): return ()
+    def insert(self,*a,**kw): pass
+    def delete(self,*a,**kw): pass
+    def heading(self,*a,**kw): pass
+    def column(self,*a,**kw): pass
+    def yview(self,*a): pass
+    def set(self,*a): pass
+    def winfo_width(self): return 600
+    def winfo_height(self): return 500
+    def create_oval(self,*a,**kw): pass
+    def create_line(self,*a,**kw): pass
+    def create_text(self,*a,**kw): pass
+    def see(self,*a): pass
+
+
+def descendants(w):
+    for c in w.winfo_children():
+        yield c
+        yield from descendants(c)
+
+
+def namespace():
+    ttk=SimpleNamespace(**{n:Widget for n in ("Frame","Notebook","Label","Button","Scrollbar","Combobox","Checkbutton","Scale","Treeview","Panedwindow","Entry","LabelFrame","Separator")})
+    tk=SimpleNamespace(**{n:Widget for n in ("Canvas","Text","Listbox")},StringVar=Var,DoubleVar=Var,BooleanVar=Var)
+    calls=[]
+    ns=dict(ttk=ttk,tk=tk,queue=queue,Path=Path,say=lambda *a:None,appearance={},mesh=None,
+        hair_style=Var("依照片自動"),tools={},ai_backend=Var("自動選擇"),ai_endpoint=Var(""),ai_model=Var(""),
+        auto_blender=Var(True),auto_motion=Var("不播放"),online_state={"revision":0,"status":""},online_references=[],
+        CH_PROVIDERS=(),ReferenceStore=lambda:SimpleNamespace(list_assets=lambda:[],root=Path(".")),
+        ReferenceMemory=lambda:SimpleNamespace(entries=lambda:[]),
+        eye_preview=lambda *a,**kw:calls.append(("eye",a,kw)),
+        gpu_preview=lambda:calls.append(("gpu",(),{})),
+        reference_motion_preset=lambda mode:{"learned":False},detect=lambda:None)
+    functions=["StudioWorkspace","design_reference_records"]+list(PAGES)
+    exec(compile(ast.Module(body=[NODES[n] for n in functions],type_ignores=[]),str(SOURCE),"exec"),ns)
+    workspace=ns["StudioWorkspace"](Widget()); ns["workspace"]=workspace
+    return ns,workspace,calls
+
+
+class WorkspaceTests(unittest.TestCase):
+    def test_top_tab_click_and_lazy_creation(self):
+        ns,w,_=namespace(); called=[]
+        w.register("人物","體型",lambda page:called.append("body"))
+        w.register("AI","服務",lambda page:called.append("ai"))
+        w._changed("人物")  # hidden child event must not start a tool
+        self.assertEqual(called,[])
+        w.book.select(w.groups["人物"][0])
+        w.book.bindings["<<NotebookTabChanged>>"](object())
+        self.assertEqual(called,["body"])
+        w.open("人物","體型"); w.home(); w.open("人物","體型")
+        self.assertEqual(called,["body"])
+        self.assertEqual(len(w.pages),2); self.assertFalse(w.is_home())
+
+    def test_open_explicit_child_only(self):
+        ns,w,_=namespace(); called=[]
+        w.register("AI","創作",lambda page:called.append("create"))
+        w.register("AI","模型",lambda page:called.append("models"))
+        w.open("AI","模型")
+        self.assertEqual(called,["models"])
+        w._changed("AI")
+        self.assertEqual(called,["models"])
+
+    def test_retry_and_refresh(self):
+        ns,w,_=namespace(); calls=[]
+        def build(page):
+            calls.append("build")
+            if len(calls)==1: raise RuntimeError("test")
+            page.on_show=lambda:calls.append("refresh")
+        w.register("AI","服務",build); w.open("AI","服務")
+        self.assertIn("無法開啟",w.pages[("AI","服務")][0].children[0].kw["text"])
+        w.retry(("AI","服務")); w.home(); w.open("AI","服務")
+        self.assertEqual(calls,["build","build","refresh","refresh"])
+
+    def test_all_registered_panels_build_without_toplevel(self):
+        ns,w,_=namespace()
+        with patch.object(threading.Thread,"start",lambda self:None):
+            for n in sorted(PAGES):
+                page=Widget()
+                ns[n](page)
+                self.assertTrue(page.children,n)
+                self.assertFalse(any("Toplevel" in ast.unparse(x) for x in ast.walk(NODES[n]) if isinstance(x,ast.Call)),n)
+
+    def test_single_selector_routes_all_detail_modes(self):
+        ns,w,calls=namespace(); page=Widget(); ns["body_editor"](page)
+        widgets=list(descendants(page))
+        mode=next(x.kw["textvariable"] for x in widgets if "獨立眼球" in x.kw.get("values",[]))
+        motion=next(x.kw["textvariable"] for x in widgets if "前進步行" in x.kw.get("values",[]))
+        button=next(x for x in widgets if x.kw.get("text")=="套用並預覽")
+        for selection in ["原始模型（GPU）","獨立眼球","眉毛與睫毛","髮型細節","完整人物"]:
+            mode.set(selection); button.kw["command"]()
+        self.assertEqual([c[0] for c in calls],["gpu","eye","eye","eye","eye"])
+        self.assertEqual(calls[1][1],())
+        self.assertEqual(calls[2][1],(True,))
+        self.assertEqual(calls[3][1],(True,"short"))
+        self.assertTrue(calls[4][2]["full_body"])
+        motion.set("站立"); button.kw["command"]()
+        self.assertEqual(ns["appearance"]["motion_preview"],"sway")
+
+    def test_menu_registration_and_no_legacy_sidebar_buttons(self):
+        labels=set()
+        for n in ast.walk(TREE):
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=="Button":
+                if n.args and isinstance(n.args[0],ast.Name) and n.args[0].id in ("left","bar"):
+                    labels.update(k.value.value for k in n.keywords if k.arg=="text" and isinstance(k.value,ast.Constant))
+        self.assertTrue(labels.isdisjoint({"GPU 立體預覽","獨立眼球預覽","眉毛睫毛預覽","人物體型","3D 髮型預覽","AI 經驗庫","CH-Reference 資源中心"}))
+        for n in TREE.body:
+            if isinstance(n,ast.For) and "workspace.register" in ast.unparse(n):
+                registered={e.elts[2].id for e in n.iter.elts}
+                self.assertEqual(registered,PAGES)
+                break
+        else: self.fail("Tab registry missing")
+
+
+if __name__=="__main__": unittest.main()
