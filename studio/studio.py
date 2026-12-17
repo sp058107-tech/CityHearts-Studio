@@ -28,7 +28,7 @@ def left_wheel(e):
   if hasattr(widget,'body_wheel'): return widget.body_wheel(e)
   widget=getattr(widget,'master',None)
 root.bind_all('<MouseWheel>',left_wheel,add='+')
-ttk.Label(left,text='原始參考照片（獨立保存）').pack(); preview=ttk.Label(left,text='尚未匯入照片'); preview.pack(pady=8)
+ttk.Label(left,text='原始參考照片（拖入或選取）').pack(); preview=ttk.Label(left,text='尚未匯入照片'); preview.pack(pady=8)
 class StudioWorkspace:
  # All editing and management tools live in persistent, lazily built main-window tabs.
  def __init__(self, parent):
@@ -104,26 +104,143 @@ ttk.Button(preview_actions,text='3D 人物編輯',command=lambda:body_editor()).
 log=tk.Text(root,height=5,wrap='word'); log.pack(fill='x',padx=8,pady=8)
 def say(s): log.insert('end',str(s)+'\n'); log.see('end')
 photo_revision=0
+manual_colors={}; photo_pick_target=None
+PHOTO_SUFFIXES=('.jpg','.jpeg','.png','.webp','.bmp')
 def clear_generated_face():
  global mesh,vertices,faces,colors,textured,cached_colors,preview_atlas,jobphoto
  mesh=vertices=faces=colors=textured=cached_colors=preview_atlas=jobphoto=None
  canvas.delete('all')
 def set_source_photo(path):
- global photo,photo_revision,auto_preview_pending
+ global photo,photo_revision,auto_preview_pending,photo_pick_target
  p=Path(path)
+ if p.suffix.lower() not in PHOTO_SUFFIXES or not p.is_file(): raise ValueError('請選擇有效的 JPG、PNG、WEBP 或 BMP 照片')
  with Image.open(p) as source:
   im=ImageOps.exif_transpose(source).convert('RGB')
- im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text='')
- photo=p; photo_revision+=1; auto_preview_pending=False
+ im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.source_pixels=im; preview.configure(image=preview.image,text='')
+ photo=p; photo_revision+=1; auto_preview_pending=False; photo_pick_target=None; manual_colors.clear()
  clear_generated_face()
  appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references()
  status.set('已匯入新照片，等待辨識'); say('照片：'+str(p)); return True
+def import_photo_paths(paths,choose_one=None):
+ # One source per character; multiple files require an explicit selection.
+ if busy: messagebox.showinfo('提示','請等待目前工作完成再切換照片'); return False
+ photos=[]
+ for path in paths:
+  try:
+   p=Path(path)
+   if p.suffix.lower() in PHOTO_SUFFIXES and p.is_file() and p not in photos: photos.append(p)
+  except (ValueError,OSError,TypeError): continue
+ if not photos: messagebox.showwarning('照片匯入','請拖入 JPG、JPEG、PNG、WEBP 或 BMP 圖片檔案'); return False
+ if len(photos)>1:
+  if choose_one is None:
+   messagebox.showinfo('多張照片','一次匯入一位人物。請選擇這次使用的照片，其他照片不會被合併。')
+   selected=filedialog.askopenfilename(initialdir=str(photos[0].parent),title='選擇一張人物照片',filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')])
+  else: selected=choose_one(photos)
+  if not selected:return False
+  p=Path(selected)
+ else: p=photos[0]
+ try: return set_source_photo(p)
+ except Exception as e: messagebox.showerror('照片錯誤',str(e)); return False
+
 def choose():
  if busy: messagebox.showinfo('提示','請等待目前工作完成再切換照片'); return
  p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')])
- if not p:return
- try: return set_source_photo(p)
- except Exception as e: messagebox.showerror('照片錯誤',str(e))
+ if p:return import_photo_paths([p])
+
+def read_windows_drop(shell,handle,buffer):
+ # HDROP is consumed exactly once, even if querying fails. Wide-string
+ # queries preserve Chinese names, spaces and long path names.
+ try:
+  count=shell.DragQueryFileW(handle,0xffffffff,None,0)
+  if count>256: raise ValueError('一次拖入的檔案過多')
+  paths=[]
+  for index in range(count):
+   length=shell.DragQueryFileW(handle,index,None,0)
+   if not 0<length<=32767: continue
+   out=buffer(length+1)
+   if shell.DragQueryFileW(handle,index,out,length+1)==length: paths.append(out.value)
+  return paths
+ finally: shell.DragFinish(handle)
+
+class WindowsPhotoDrop:
+ # Uses the OS-native Shell file drop and subclass chain. No additional
+ # tkinter package or installer is needed. The callback only enqueues data;
+ # Tk widgets/dialogs are accessed from the normal Tk event loop.
+ def __init__(self,root,widgets,handler,on_error):
+  import ctypes as c
+  from ctypes import wintypes as w
+  self.root=root; self.handler=handler; self.on_error=on_error; self.pending=queue.Queue(); self.handles=set(); self.closed=False
+  self.shell=c.WinDLL('shell32',use_last_error=True); self.com=c.WinDLL('comctl32',use_last_error=True); self.user=c.WinDLL('user32',use_last_error=True)
+  proto=c.WINFUNCTYPE(c.c_ssize_t,w.HWND,w.UINT,c.c_size_t,c.c_ssize_t,c.c_size_t,c.c_size_t)
+  self.callback=proto(self._callback)
+  self.buffer=c.create_unicode_buffer
+  self.shell.DragAcceptFiles.argtypes=[w.HWND,w.BOOL]; self.shell.DragAcceptFiles.restype=None
+  self.shell.DragQueryFileW.argtypes=[w.HANDLE,w.UINT,w.LPWSTR,w.UINT]; self.shell.DragQueryFileW.restype=w.UINT
+  self.shell.DragFinish.argtypes=[w.HANDLE]; self.shell.DragFinish.restype=None
+  self.com.SetWindowSubclass.argtypes=[w.HWND,proto,c.c_size_t,c.c_size_t]; self.com.SetWindowSubclass.restype=w.BOOL
+  self.com.RemoveWindowSubclass.argtypes=[w.HWND,proto,c.c_size_t]; self.com.RemoveWindowSubclass.restype=w.BOOL
+  self.com.DefSubclassProc.argtypes=[w.HWND,w.UINT,c.c_size_t,c.c_ssize_t]; self.com.DefSubclassProc.restype=c.c_ssize_t
+  self.user.GetParent.argtypes=[w.HWND]; self.user.GetParent.restype=w.HWND
+  root.update_idletasks()
+  parent=self.user.GetParent(root.winfo_id())
+  targets={int(wid.winfo_id()) for wid in widgets if wid.winfo_exists()}
+  if parent: targets.add(int(parent))
+  for hwnd in targets:
+   if self.com.SetWindowSubclass(hwnd,self.callback,1,0):
+    self.handles.add(hwnd); self.shell.DragAcceptFiles(hwnd,True)
+  if not self.handles: raise RuntimeError('Windows 未能註冊拖放')
+  root.after(100,self.poll)
+ def _callback(self,hwnd,msg,wp,lp,identifier,refdata):
+  if msg==0x0233: # WM_DROPFILES
+   try: self.pending.put((True,read_windows_drop(self.shell,wp,self.buffer)))
+   except Exception as e: self.pending.put((False,str(e)))
+   return 0
+  if msg==0x0082: # WM_NCDESTROY
+   self.shell.DragAcceptFiles(hwnd,False); self.com.RemoveWindowSubclass(hwnd,self.callback,1); self.handles.discard(hwnd)
+  return self.com.DefSubclassProc(hwnd,msg,wp,lp)
+ def poll(self):
+  if self.closed:return
+  try:
+   ok,data=self.pending.get_nowait()
+   if ok:self.handler(data)
+   else:self.on_error(data)
+  except queue.Empty:pass
+  except Exception as e:self.on_error(str(e))
+  finally:
+   if not self.closed:self.root.after(100,self.poll)
+ def close(self):
+  self.closed=True
+  for hwnd in list(self.handles):
+   self.shell.DragAcceptFiles(hwnd,False); self.com.RemoveWindowSubclass(hwnd,self.callback,1)
+  self.handles.clear()
+
+def init_photo_drop():
+ if sys.platform!='win32': return
+ try:
+  widgets=[root,left_shell,left_scroll,left,preview,canvas,workspace.preview,panes,right,bar,log]
+  root.photo_drop=WindowsPhotoDrop(root,widgets,import_photo_paths,lambda e:messagebox.showwarning('拖入照片',e))
+  say('已啟用 Windows 檔案總管照片拖放；一次匯入一張。')
+ except Exception as e: say('拖放未啟用，仍可用匯入人物照片：'+str(e))
+
+def begin_photo_color_pick(key):
+ global photo_pick_target
+ if busy or photo is None: messagebox.showinfo('取色','請先匯入照片並等待工作完成'); return
+ photo_pick_target=(key,photo_revision); status.set('請點擊左側原始照片中的指定顏色')
+
+def photo_color_pick(event):
+ global photo_pick_target
+ if photo_pick_target is None:return
+ if busy or photo_pick_target[1]!=photo_revision:
+  photo_pick_target=None; return
+ im=getattr(preview,'source_pixels',None)
+ if im is None:return
+ x=round(event.x-(preview.winfo_width()-im.width)/2); y=round(event.y-(preview.winfo_height()-im.height)/2)
+ if not(0<=x<im.width and 0<=y<im.height):return
+ px=np.asarray(im.crop((max(0,x-2),max(0,y-2),min(im.width,x+3),min(im.height,y+3))))
+ rgb=np.median(px.reshape(-1,3),axis=0).round().astype(int); value='#'+''.join(f'{c:02x}' for c in rgb)
+ key=photo_pick_target[0]; photo_pick_target=None; manual_colors[key]=value; appearance[key]=value
+ workspace.sync_person(); status.set('已從原始照片取色 '+value+'；可重新套用並預覽')
+
 def readobj(p):
  v=[]; f=[]; uv=0
  for line in p.read_text(encoding='utf-8',errors='replace').splitlines():
@@ -239,9 +356,9 @@ auto_preview_pending=False
 # The mother preset is shared between the main window and character editor.
 mother_preset=tk.StringVar(value='女性母模')
 def preview_selected_mother(settings=None):
- cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','brow_color','top_color','bottom_color','garment_type','top_style','bottom_style','neckline','garment_pattern','hair_fringe','show_rig','material_preview') if k in appearance}
+ cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','brow_color','top_color','bottom_color','garment_type','top_style','bottom_style','neckline','garment_pattern','hair_fringe','hair_length','show_rig','material_preview') if k in appearance}
  if settings: cfg.update(settings)
- style={'短髮':'short','長髮':'long','盤髮／髮髻':'updo','馬尾':'ponytail','編髮':'braided','光頭':'bald'}.get(hair_style.get(),appearance.get('hair_style'))
+ style={'短髮':'short','及肩髮':'medium','長髮':'long','盤髮／髮髻':'updo','馬尾':'ponytail','編髮':'braided','光頭':'bald'}.get(hair_style.get(),appearance.get('hair_style'))
  if style: cfg['hair_style']=style
  if appearance.get('hair_color'): cfg['hair_color']=appearance['hair_color']
  # Only a locally loaded MICA head accompanied by its actual landmarks may
@@ -370,6 +487,7 @@ def openmesh():
  p=filedialog.askopenfilename(filetypes=[('OBJ','*.obj')]);
  if p:load(Path(p))
 ttk.Button(left,text='匯入人物照片',command=choose).pack(fill='x',pady=4)
+ttk.Label(left,text='也可從 Windows 檔案總管拖入照片',wraplength=280).pack()
 ttk.Label(left,text='共用人體母模').pack(anchor='w')
 ttk.Combobox(left,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly').pack(fill='x',pady=(2,4))
 ttk.Button(left,text='AI 一鍵生成 3D 人物',command=run).pack(fill='x',pady=4)
@@ -768,16 +886,53 @@ def collar_face(face):
   if sleeve=='short_sleeve' and x>.159 and z>.47: return False
  if bottom_style=='shorts' and garment not in ('robe','dress') and z<.33: return False
  return True
-outfit,clothids=make_mesh('CH Training Outfit',[f for f in groups['helper-tights'] if collar_face(f)],[top,bottom])
-for poly in outfit.data.polygons:
- # Unknown lower-body clothing remains a neutral, clearly separate test garment.
- if poly.center.z/height<.575: poly.material_index=1
+# Split only clothing polygons at a continuous horizontal material seam.
+# Vertices and UVs on the split edge are interpolated. The body and its
+# official topology are unchanged; the new garment vertices inherit weights.
+seam=height*.575
+new_edges={}; new_uvs={}; cloth_faces=[]; cloth_mats=[]
+def clip_cloth(face,upper):
+ result=[]
+ for a,b in zip(face,face[1:]+face[:1]):
+  va,ta=a; vb,tb=b; da=world[va].z-seam; db=world[vb].z-seam
+  inside_a=da>=0 if upper else da<=0; inside_b=db>=0 if upper else db<=0
+  if inside_a:result.append(a)
+  if inside_a!=inside_b:
+   t=da/(da-db)
+   if t<1e-7: point=a
+   elif t>1-1e-7: point=b
+   else:
+    edge=tuple(sorted((va,vb)))
+    if edge not in new_edges:
+     idx=len(world); new_edges[edge]=idx; world.append(world[va].lerp(world[vb],t))
+     weights[idx]={name:weights[va].get(name,0)*(1-t)+weights[vb].get(name,0)*t for name in weights[va].keys()|weights[vb].keys()}
+    uvkey=tuple(sorted(((va,ta),(vb,tb))))
+    if uvkey not in new_uvs:
+     new_uvs[uvkey]=len(uvs); uvs.append(tuple((1-t)*u+t*v for u,v in zip(uvs[ta],uvs[tb])))
+    point=(new_edges[edge],new_uvs[uvkey])
+   if not result or result[-1][0]!=point[0]: result.append(point)
+ clean=[]
+ for p in result:
+  if not clean or p[0]!=clean[-1][0]: clean.append(p)
+ if len(clean)>1 and clean[0][0]==clean[-1][0]:clean.pop()
+ return clean if len({v for v,_ in clean})>=3 else []
+for face in groups['helper-tights']:
+ if not collar_face(face):continue
+ zs=[world[v].z for v,_ in face]
+ if min(zs)<seam<max(zs):
+  for upper in (True,False):
+   clipped=clip_cloth(face,upper)
+   if clipped:cloth_faces.append(clipped); cloth_mats.append(0 if upper else 1)
+ else:
+  cloth_faces.append(face); cloth_mats.append(int(max(zs)<=seam))
+outfit,clothids=make_mesh('CH Training Outfit',cloth_faces,[top,bottom])
+for poly,index in zip(outfit.data.polygons,cloth_mats):poly.material_index=index
+outfit['ch_interpolated_waist_seam']=len(new_edges)
 outfit['ch_sleeve']=sleeve if garment not in ('robe','dress') else 'long_sleeve'
 outfit['ch_bottom_style']=bottom_style
 outfit['ch_independent_clothing']=True
 # Smooth the trimmed neckline in a few local passes; leave the skin, UV
-# topology and weighting untouched. A single material avoids a jagged waist
-# color boundary on this one-piece training garment.
+# topology and weighting untouched. The color seam is shared by both sides.
 edges=Counter(tuple(sorted((a,b))) for p in outfit.data.polygons for a,b in zip(p.vertices,list(p.vertices[1:])+[p.vertices[0]]))
 border=defaultdict(set)
 for (a,b),count in edges.items():
@@ -793,7 +948,7 @@ from mathutils.bvhtree import BVHTree
 skin_bvh=BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],[tuple(p.vertices) for p in body.data.polygons])
 for v in outfit.data.vertices:
  v.co+=v.normal*(.009 if v.index in collar_ids else .0035)
- if (v.co.z>height*.78 and abs(v.co.x)<height*.15) or v.index in collar_ids:
+ if (v.co.z>height*.69 and abs(v.co.x)<height*.15) or v.index in collar_ids:
   q,n,_,d=skin_bvh.find_nearest(v.co)
   if q is not None and d<.04:
    clearance=(v.co-q).dot(n)
@@ -1067,7 +1222,7 @@ brow_object=make_brows() if params.get('face_obj') or params.get('hair_style') o
 # approximation, not automatic reconstruction of individual photo strands.
 def template_hair():
  style=params.get('hair_style')
- if style not in ('short','long','updo','ponytail','braided'): return None
+ if style not in ('short','medium','long','updo','ponytail','braided'): return None
  eye=(joint['eye.L____head']+joint['eye.R____head'])/2
  centre=Vector((0,eye.y+height*.036,eye.z+height*.018))
  original_bvh=BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],[tuple(p.vertices) for p in body.data.polygons])
@@ -1132,35 +1287,39 @@ def template_hair():
   return min(minimum_y,q.y-height*.008) if q is not None else minimum_y
  if style=='updo':
   ellipsoid(centre+Vector((0,height*.034,height*.052)),height*.033,height*.036,height*.030)
- elif style=='long':
+ elif style in ('long','medium'):
+  extent=.206 if style=='long' else .103
   # Loose straight hair with rear and visible forward locks on both sides.
   for j in range(9):
    x=(j-4)*height*.011
-   ellipsoid(Vector((x,centre.y+height*.047,eye.z-height*.106)),height*.018,height*.021,height*.145)
+   ellipsoid(Vector((x,centre.y+height*.047,eye.z-height*extent*.50)),height*.018,height*.021,height*extent*.70)
   for side in (-1,1):
    for j in range(5):
     root=scalp(side*(.48+j*.105),.43)
     def trail(t,side=side,j=j,root=root):
      x_end=side*height*(.063+j*.0035)
      x=root.x+(x_end-root.x)*(1-(1-t)**3)+side*height*.007*math.sin(math.pi*t)
-     z=root.z+(eye.z-height*(.206+j*.0035)-root.z)*t
+     z=root.z+(eye.z-height*(extent+j*.0035)-root.z)*t
      y0=root.y+(eye.y-height*.017-root.y)*min(1,t*3)
      y=front_surface(x,z,y0) if t>.16 else y0
      blend=min(1.,max(0.,(t-.16)/.2))
      return Vector((x,y0*(1-blend)+y*blend,z))
     lock(trail,height*.0115,height*.0065)
  elif style in ('ponytail','braided'):
+  tail_length={'short':.075,'medium':.14,'long':.25}.get(params.get('hair_length'),.19)
   for j in range(3):
    x=(j-1)*height*.008
-   ellipsoid(Vector((x,centre.y+height*.048,eye.z-height*.112)),height*.013,height*.020,height*.15)
+   ellipsoid(Vector((x,centre.y+height*.048,eye.z-height*tail_length*.5)),height*.013,height*.020,height*tail_length*.68)
  # Fringe is separate from hair style; it follows actual forehead surface.
- if params.get('hair_fringe') in ('straight','side') and style in ('long','short','ponytail','braided'):
+ if params.get('hair_fringe') in ('straight','side') and style in ('long','medium','short','ponytail','braided'):
   for j in range(17):
    x0=(j-8)*height*.00375
    def fringe(t,x0=x0,j=j):
     x=x0*(.57+.43*t)+(height*.009*t if params.get('hair_fringe')=='side' else 0)
     z=eye.z+height*(.067-.052*t-.0015*math.sin(j*1.9)*t)
-    y=front_surface(x,z,eye.y-height*.018)
+    y=front_surface(x,z,eye.y-height*.008)
+    q,_,_,_=original_bvh.ray_cast(Vector((x,-height*.25,z)),Vector((0,1,0)))
+    if q is not None:y=q.y-height*.005
     return Vector((x,y,z))
    lock(fringe,height*.0047,height*.004,12,20)
  mesh=bpy.data.meshes.new('CH Procedural Hair'); mesh.from_pydata(hv,[],hf); mesh.update()
@@ -2426,7 +2585,7 @@ def body_editor(win=None):
  ttk.Button(first,text='套用並預覽',command=combined_preview).pack(side='right',padx=(6,0))
  second=ttk.Frame(preview_bar); second.pack(fill='x',pady=2)
  ttk.Label(second,text='髮型').pack(side='left',padx=(0,4))
- ttk.Combobox(second,textvariable=hair_style,values=['依照片自動','短髮','長髮','盤髮／髮髻','馬尾','編髮','光頭'],state='readonly',width=11).pack(side='left',fill='x',expand=True,padx=(0,6))
+ ttk.Combobox(second,textvariable=hair_style,values=['依照片自動','短髮','及肩髮','長髮','盤髮／髮髻','馬尾','編髮','光頭'],state='readonly',width=11).pack(side='left',fill='x',expand=True,padx=(0,6))
  ttk.Label(second,text='人物動作').pack(side='left',padx=(0,4))
  ttk.Combobox(second,textvariable=motion_choice,values=['靜止','站立','原地步行','前進步行','轉身'],state='readonly',width=11).pack(side='left',fill='x',expand=True)
  ttk.Label(controls,text='CH-Human 母模').pack(anchor='w',padx=8,pady=4)
@@ -2520,7 +2679,22 @@ for screen in bpy.data.screens:
  ttk.Checkbutton(controls,text='PBR 材質預覽（較耗 GPU）',variable=pbr_preview,command=lambda:appearance.update(material_preview=pbr_preview.get())).pack()
  match_skin=tk.BooleanVar(value=appearance.get('match_untextured_skin',True))
  ttk.Checkbutton(controls,text='無貼圖臉部使用估計膚色',variable=match_skin,command=lambda:appearance.update(match_untextured_skin=match_skin.get())).pack()
+ fringe_choices={'無瀏海':'none','齊瀏海':'straight','側分瀏海':'side'}
+ fringe_var=tk.StringVar(value=next((k for k,v in fringe_choices.items() if v==appearance.get('hair_fringe')),'無瀏海'))
+ ttk.Label(controls,text='瀏海').pack(pady=(7,1))
+ fringe_cb=ttk.Combobox(controls,textvariable=fringe_var,values=list(fringe_choices),state='readonly'); fringe_cb.pack(fill='x',padx=8,pady=2)
+ fringe_cb.bind('<<ComboboxSelected>>',lambda e:appearance.update(hair_fringe=fringe_choices[fringe_var.get()]))
+ ttk.Label(controls,text='由原始照片手動取色').pack(pady=(7,1))
+ pick_fields={'髮色':'hair_color','虹膜':'iris_color','眉毛':'brow_color','膚色':'skin_color','上衣':'top_color','下身':'bottom_color'}
+ pick_var=tk.StringVar(value='髮色')
+ ttk.Combobox(controls,textvariable=pick_var,values=list(pick_fields),state='readonly').pack(fill='x',padx=8,pady=2)
+ ttk.Button(controls,text='點擊左側照片取色',command=lambda:begin_photo_color_pick(pick_fields[pick_var.get()])).pack(pady=2)
+ ttk.Label(controls,text='手動取色優先於 AI；換照片時重置。',wraplength=270).pack()
  ttk.Label(controls,text='服裝款式').pack(pady=(7,1))
+ outfit_choices={'測試上衣與下身':None,'長袍示意':'robe','洋裝示意':'dress'}
+ outfit_var=tk.StringVar(value=next((k for k,v in outfit_choices.items() if v==appearance.get('garment_type')),'測試上衣與下身'))
+ outfit_combo=ttk.Combobox(controls,textvariable=outfit_var,values=list(outfit_choices),state='readonly'); outfit_combo.pack(fill='x',padx=8,pady=2)
+ outfit_combo.bind('<<ComboboxSelected>>',lambda e:appearance.update(garment_type=outfit_choices[outfit_var.get()]))
  top_choices={'短袖':'short_sleeve','長袖':'long_sleeve','無袖':'sleeveless'}
  bottom_choices={'長褲':'pants','短褲':'shorts','裙裝':'skirt'}
  clothing_vars={}
@@ -2542,6 +2716,8 @@ for screen in bpy.data.screens:
   fit_neck.set(appearance.get('fit_neck_opening',True)); pbr_preview.set(appearance.get('material_preview',False))
   match_skin.set(appearance.get('match_untextured_skin',True)); smile.set(appearance.get('expression_preview')=='smile')
   smile_strength.set(appearance.get('expression_strength',.65))
+  fringe_var.set(next((k for k,v in fringe_choices.items() if v==appearance.get('hair_fringe')),'無瀏海'))
+  outfit_var.set(next((k for k,v in outfit_choices.items() if v==appearance.get('garment_type')),'測試上衣與下身'))
   for key,(var,choices,default) in clothing_vars.items(): var.set(next((label for label,val in choices.items() if val==appearance.get(key)),default))
   redraw()
  win.sync_appearance=sync_appearance; win.on_show=redraw
@@ -2552,13 +2728,16 @@ appearance={}
 # Two distinct observations of the same local image. Unknown values remain
 # unknown; arbitrary numeric ratios must never become anatomy or clothing.
 PHOTO_ANALYSIS_FIELDS={
- 'hair_check':('hair_structure','hair_fringe','hair_color'),
+ 'hair_check':('hair_structure','hair_fringe','hair_color','hair_length'),
+ 'color_check':('hair_tone','iris_tone','brow_tone','top_tone','bottom_tone','skin_tone'),
  'head':('hair_style','hair_color','hair_length','hair_amount','face_shape','eye_shape_size','iris_color','brow_color','lash_visibility','nose_shape','lip_shape','skin_color','head_accessories'),
  'clothing':('scope','body_proportion','top_color','top_style','garment_type','neckline','garment_pattern','bottom_color','bottom_style','accessories'),
 }
+PHOTO_TONES=('dark','brown','gray','white','red','orange','yellow','green','blue','purple','pink','beige','skin')
 PHOTO_ENUMS={
- 'hair_style':('short','long','updo','ponytail','braided','bald'),
- 'hair_structure':('loose_past_shoulders','loose_above_shoulders','visible_bun','visible_tail','visible_braid','shaved'),
+ 'hair_tone':PHOTO_TONES,'iris_tone':PHOTO_TONES,'brow_tone':PHOTO_TONES,'top_tone':PHOTO_TONES,'bottom_tone':PHOTO_TONES,'skin_tone':PHOTO_TONES,
+ 'hair_style':('short','medium','long','updo','ponytail','braided','bald'),
+ 'hair_structure':('loose_past_shoulders','loose_to_shoulders','loose_above_shoulders','visible_bun','visible_tail','visible_braid','shaved'),
  'hair_fringe':('straight','side','none'),
  'hair_length':('short','medium','long'),
  'hair_amount':('sparse','medium','full'),
@@ -2582,7 +2761,7 @@ def photo_analysis_prompt(part):
  keys=PHOTO_ANALYSIS_FIELDS[part]
  schema={key:None for key in keys}
  instructions=(
-  '請逐項觀察本張照片本身，不套用範例人物。hair_style 只看實際髮流：披在肩胸的散髮選 long；短於肩的散髮選 short；只有看見固定髮髻時才選 updo；馬尾與編髮要看到綁束；不清楚填 null。頭飾與髮色分開，勿把高光當白髮。看不到髮尾就不估計長度。只辨識可見五官。'
+  '請逐項觀察本張照片本身，不套用範例人物。hair_style 只看實際髮流：髮絲越過肩膀或垂向胸部選 long；清楚看到髮尾在肩部選 medium；清楚看到髮尾在耳／下顎上方才選 short。裁切不代表短髮；只有看見固定髮髻時才選 updo；馬尾與編髮要看到綁束；不清楚填 null。頭飾與髮色分開，勿把高光當白髮。看不到髮尾就不估計長度。只辨識可見五官。'
   if part=='head' else
   '只看主要人物實際可見服裝、構圖與外部輪廓。古裝長袍（robe）、刺繡及花紋可獨立分類。上半身照片不能填下身服裝或完整身形；遮擋肢體不猜測。')
  allowed='；'.join(key+': '+', '.join(PHOTO_ENUMS[key]) for key in keys if key in PHOTO_ENUMS)
@@ -2594,12 +2773,28 @@ def photo_analysis_prompt(part):
 
 def parse_photo_analysis(raw,part):
  import re
- raw=raw.strip()
+ if not isinstance(raw,str): raise ValueError('辨識回應不是文字')
+ raw=raw.strip().lstrip('\ufeff')
  if raw.startswith('~~~') or raw.startswith(chr(96)*3):
   raw='\n'.join(raw.splitlines()[1:]).rsplit(raw[:3],1)[0]
  raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
  raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
- parsed=json.loads(raw)
+ try: parsed=json.loads(raw)
+ except json.JSONDecodeError:
+  # Some local models omit quotes around a hex swatch or enum. Repair only
+  # a known scalar after a known key, then require a valid JSON object.
+  start,end=raw.find('{'),raw.rfind('}')
+  if start<0 or end<=start: raise
+  raw=raw[start:end+1]
+  allowed=set(PHOTO_ANALYSIS_FIELDS[part])
+  def repair(m):
+   key,val=m.group(1),m.group(2); token=val.lower()
+   if key not in allowed:return m.group(0)
+   if token in ('null','none','unknown','n/a') and token not in PHOTO_ENUMS.get(key,()): return json.dumps(key)+':null'
+   if (key in PHOTO_COLORS and re.fullmatch(r'#[0-9a-fA-F]{6}',val)) or token in PHOTO_ENUMS.get(key,()): return json.dumps(key)+':'+json.dumps(token)
+   return m.group(0)
+  raw=re.sub(r'"([a-z_]+)"\s*:\s*(#[0-9a-fA-F]{6}|[a-zA-Z_]+|n/a)(?=\s*[,}])',repair,raw)
+  parsed=json.loads(raw)
  if not isinstance(parsed,dict): raise ValueError('辨識回應不是 JSON 物件')
  fields=PHOTO_ANALYSIS_FIELDS[part]
  values=parsed.get('appearance',parsed)
@@ -2632,7 +2827,7 @@ def parse_photo_analysis(raw,part):
  if review: result['_review']=review
  return result
 
-def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
+def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None,image=None):
  import urllib.request
  from urllib.parse import urlsplit
  parsed=urlsplit(endpoint)
@@ -2646,10 +2841,15 @@ def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
   if len(raw)>1024*1024: raise ValueError('AI 回應過大')
   answer=json.loads(raw)['choices'][0]['message']['content']
   return parse_photo_analysis(answer,part)
+ def observe_request(part,prompt):
+  try:return request(part,prompt)
+  except json.JSONDecodeError:
+   progress('辨識格式錯誤，正在重新要求合法 JSON')
+   return request(part,prompt+'\n回覆必須是合法 JSON：字串、色碼與選項加雙引號；未知值直接使用 null。不要任何解釋或 Markdown。')
  for part,label in [('head','五官及髮型'),('clothing','服裝及可見範圍')]:
   progress('正在辨識：'+label)
   try:
-   report=request(part,photo_analysis_prompt(part))
+   report=observe_request(part,photo_analysis_prompt(part))
    candidates=report.pop('_review',{})
    keys=('hair_style','hair_color','skin_color','face_shape') if part=='head' else ('scope','garment_type','top_color','top_style','garment_pattern')
    # Avoid redoing clearly successful observations; one targeted follow-up
@@ -2659,7 +2859,7 @@ def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
     options='；'.join(k+': '+','.join(PHOTO_ENUMS[k]) for k in keys if k in PHOTO_ENUMS)
     prompt='只看圖中人物實際能看到的部分。請直接用 JSON 回答以下欄位，不要其他說明；不清楚填 null，顏色用 #RRGGBB，禁止推測遮擋內容。選項：'+options+'。'+json.dumps({k:None for k in keys})
     try:
-     extra=request(part,prompt); candidates.update(extra.pop('_review',{}))
+     extra=observe_request(part,prompt); candidates.update(extra.pop('_review',{}))
      for k,v in extra.items():
       if k in report and report[k]!=v: candidates[k]=report.pop(k)
       else: report[k]=v; candidates.pop(k,None)
@@ -2678,29 +2878,83 @@ def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
  # Independent structure check: deliberately uses different terminology and
  # never includes the previous hairstyle answer in the request.
  progress('正在複核髮流與瀏海')
- structure={'loose_past_shoulders':'long','loose_above_shoulders':'short','visible_bun':'updo','visible_tail':'ponytail','visible_braid':'braided','shaved':'bald'}
+ structure={'loose_past_shoulders':'long','loose_to_shoulders':'medium','loose_above_shoulders':'short','visible_bun':'updo','visible_tail':'ponytail','visible_braid':'braided','shaved':'bald'}
  try:
-  check=request('hair_check','只看目前這一張圖的頭髮，忽略服裝與臉部。散髮越過肩膀 = loose_past_shoulders；散髮到肩膀以上 = loose_above_shoulders；明確可見盤成髮髻 = visible_bun；明確看到綁束馬尾 = visible_tail；明確看到辮子 = visible_braid；明確剃光 = shaved。請勿把未綁的長直髮誤當作髮髻。額前齊瀏海 straight，側分瀏海 side，沒有瀏海 none。不確定填 null，髮色從最深的可見髮區估計。只輸出 JSON：'+json.dumps({'hair_structure':None,'hair_fringe':None,'hair_color':None}))
+  check=observe_request('hair_check','只看目前這一張圖的頭髮，忽略服裝與臉部。散髮越過肩膀或髮尾超出畫面向胸部延伸 = loose_past_shoulders；確定髮尾到肩膀 = loose_to_shoulders；清楚看到髮尾位於下顎以上 = loose_above_shoulders；明確可見盤成髮髻 = visible_bun；明確看到綁束馬尾 = visible_tail；明確看到辮子 = visible_braid；明確剃光 = shaved。請勿把未綁的長直髮誤當作髮髻。額前齊瀏海 straight，側分瀏海 side，沒有瀏海 none。不確定填 null，hair_length 只填可見髮長 short、medium、long，髮尾被遮擋填 null；髮色從主要髮區估計，不看頭飾。只輸出 JSON：'+json.dumps({'hair_structure':None,'hair_fringe':None,'hair_color':None,'hair_length':None}))
   new_style=structure.get(check.get('hair_structure'))
   previous=observations.get('hair_style')
   if new_style:
-   if previous and previous!=new_style: warnings.append('髮型初判與髮流複核不同，採用具體髮流分類 '+new_style)
+   if previous and previous!=new_style: warnings.append('髮型初判與髮流複核不同：'+new_style)
    observations['hair_style']=new_style
-   if new_style=='long': observations['hair_length']='long'
+   if new_style in ('short','medium','long'): observations['hair_length']=new_style
+   elif check.get('hair_length'): observations['hair_length']=check['hair_length']
+   if previous=='long' and new_style=='short':
+    observations.setdefault('_review',{})['hair_style']='short'; observations.pop('hair_style',None); observations.pop('hair_length',None); warnings.append('長短髮判斷衝突，保留待確認')
    if new_style=='bald':
     for k in ('hair_length','hair_amount','hair_color','hair_fringe'): observations.pop(k,None)
    else:
     if check.get('hair_fringe'): observations['hair_fringe']=check['hair_fringe']
     if check.get('hair_color'): observations['hair_color']=check['hair_color']
-   if '_review' in observations: observations['_review'].pop('hair_style',None)
+   if '_review' in observations and 'hair_style' in observations: observations['_review'].pop('hair_style',None)
   elif previous in ('updo','ponytail','braided'):
    observations.setdefault('_review',{})['hair_style']=observations.pop('hair_style')
    warnings.append('未複核出綁束髮流，盤髮／馬尾／辮髮保留待確認')
  except Exception as exc:
   if observations.get('hair_style') in ('updo','ponytail','braided'): observations.setdefault('_review',{})['hair_style']=observations.pop('hair_style')
   warnings.append('髮流複核失敗：'+str(exc))
+ # Color checks receive the same local image but no prior answer. Candidate
+ # colors are not automatic until semantic family and actual pixels agree.
+ if image is not None and any(key in observations for key in PHOTO_COLORS):
+  progress('正在複核各部位顏色與照片像素')
+  try:
+   family=observe_request('color_check','只辨識各部位主色，不輸出色碼：hair_tone 頭髮（忽略頭飾）；iris_tone 虹膜；brow_tone 眉毛；skin_tone 臉頰自然膚色；top_tone 上衣布料（不要選頭髮、肌膚或背景）；bottom_tone 下身衣物。可選 '+', '.join(PHOTO_TONES)+'；看不見或不確定填 null。只輸出 JSON '+json.dumps({k:None for k in PHOTO_ANALYSIS_FIELDS['color_check']}))
+  except Exception as exc:
+   family={}; warnings.append('顏色複核失敗：'+str(exc))
+  rejected=verify_photo_colors(observations,family,image)
+  if rejected: warnings.append('顏色未通過獨立複核或像素檢查，保留待確認：'+', '.join(rejected))
  if not observations and warnings: raise ValueError('；'.join(warnings))
  return observations,warnings
+
+def photo_tone_matches(rgb,tone):
+ import colorsys
+ r,g,b=(float(v)/255 for v in rgb); h,s,v=colorsys.rgb_to_hsv(r,g,b); h*=360
+ if tone=='dark':return v<.36
+ if tone=='white':return v>.72 and s<.22
+ if tone=='gray':return s<.25 and .20<v<.87
+ if tone=='brown':return (h<62 or h>345) and .13<s<.85 and .13<v<.75
+ if tone=='beige':return 12<h<70 and s<.48 and v>.44
+ if tone=='skin':return (h<58 or h>350) and r>=b*.97 and v>.15 and s<.8
+ if tone=='pink':return (h>=300 or h<20) and s>.12 and v>.55
+ if tone=='red':return (h>=344 or h<20) and s>.27
+ if tone=='orange':return 12<=h<48 and s>.28 and v>.40
+ if tone=='yellow':return 43<=h<75 and s>.25
+ if tone=='green':return 65<=h<170 and s>.20
+ if tone=='blue':return 165<=h<260 and s>.20
+ if tone=='purple':return 250<=h<330 and s>.20
+ return False
+
+def verify_photo_colors(report,tones,image):
+ # This is only a negative evidence check, not semantic segmentation.
+ # The model may still confuse nearby regions; a manual eyedropper remains
+ # authoritative. Never replace a missing value with a global photo average.
+ im=image.copy(); im.thumbnail((512,512)); pixels=np.asarray(im.convert('RGB'),dtype=np.float32).reshape(-1,3)
+ rejected=[]
+ for key in PHOTO_COLORS:
+  value=report.get(key)
+  if value is None: continue
+  rgb=np.array([int(value[i:i+2],16) for i in (1,3,5)],dtype=np.float32)
+  tone=tones.get(key.replace('_color','_tone'))
+  good=photo_tone_matches(rgb,tone)
+  distance=np.linalg.norm(pixels-rgb,axis=1)
+  # Broad areas need visible pixel support, not one isolated stray pixel.
+  min_pixels=max(3,int(len(pixels)*(.0002 if key in ('iris_color','brow_color') else .006)))
+  near=pixels[distance<=48]
+  if good and len(near)>=min_pixels:
+   adjusted=np.median(near,axis=0).round().astype(int)
+   if photo_tone_matches(adjusted,tone):
+    report[key]='#'+''.join(f'{v:02x}' for v in adjusted); continue
+  report.setdefault('_review',{})[key]=report.pop(key); rejected.append(key)
+ return rejected
 
 def photo_preview_parameters(report):
  # Only the elements this preview can actually apply. Do not treat descriptive
@@ -2708,10 +2962,11 @@ def photo_preview_parameters(report):
  new={k:report[k] for k in PHOTO_COLORS if k in report}
  if report.get('hair_style') in PHOTO_ENUMS['hair_style']: new['hair_style']=report['hair_style']
  if report.get('hair_fringe') in PHOTO_ENUMS['hair_fringe']: new['hair_fringe']=report['hair_fringe']
- if report.get('garment_type') in ('robe','dress'): new['garment_type']=report['garment_type']
- if report.get('top_style') in PHOTO_ENUMS['top_style'] and report.get('garment_type') not in ('robe','dress'):
+ if report.get('hair_length') in PHOTO_ENUMS['hair_length'] and report.get('hair_style') not in (None,'bald'): new['hair_length']=report['hair_length']
+ if report.get('scope')=='full_body' and report.get('garment_type') in ('robe','dress'): new['garment_type']=report['garment_type']
+ if report.get('top_style') in PHOTO_ENUMS['top_style'] and new.get('garment_type') not in ('robe','dress'):
   new['top_style']=report['top_style']
- if report.get('bottom_style') in PHOTO_ENUMS['bottom_style']: new['bottom_style']=report['bottom_style']
+ if report.get('scope') in ('full_body','lower_body') and report.get('bottom_style') in PHOTO_ENUMS['bottom_style']: new['bottom_style']=report['bottom_style']
  if report.get('neckline') in PHOTO_ENUMS['neckline']: new['neckline']=report['neckline']
  return new
 
@@ -2864,7 +3119,7 @@ def analyze_photo(automatic=False,generate=False):
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
    # The same photo stays on the configured local service. Two focused
    # requests reduce competition between independent visual observations.
-   observations,warnings=observe_photo(endpoint,model,url,lambda msg:resultbox.put(('progress',msg)))
+   observations,warnings=observe_photo(endpoint,model,url,lambda msg:resultbox.put(('progress',msg)),image=im)
    resultbox.put(('ok',(observations,endpoint,model,warnings)))
   except FileNotFoundError as e: resultbox.put(('error','找不到執行檔：'+str(e.filename or e)+'；目前引擎：'+str(backend)))
   except Exception as e: resultbox.put(('error',str(e)))
@@ -2886,7 +3141,7 @@ def analyze_photo(automatic=False,generate=False):
    if isinstance(value,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',value):
     tag='color_'+key; output.tag_configure(tag,background=value,foreground=value); output.insert('end',label+'：'); output.insert('end','    ',tag); output.insert('end',chr(10))
    else:
-    display=('齊瀏海' if key=='hair_fringe' and value=='straight' else words.get(value,'無法確認')) if isinstance(value,str) else '無法確認'
+    display=('齊瀏海' if key=='hair_fringe' and value=='straight' else ('及肩髮' if key=='hair_style' and value=='medium' else words.get(value,'無法確認'))) if isinstance(value,str) else '無法確認'
     output.insert('end',label+'：'+display+chr(10))
  def check_result():
   global busy,auto_preview_pending
@@ -2908,7 +3163,7 @@ def analyze_photo(automatic=False,generate=False):
    try:
     report_data[0],reference_endpoint,reference_model,warnings=val
     show_report(report_data[0])
-    if warnings: output.insert('end','\n部分辨識未成功：'+'；'.join(warnings))
+    if warnings: output.insert('end','\n辨識提醒：'+'；'.join(warnings))
    except Exception: kind='error'; val='辨識結果格式不完整，請重新辨識'; progress_text.set('辨識失敗'); progress_bar.configure(value=0)
   if kind!='ok': output.delete('1.0','end'); output.insert('end', '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
@@ -2922,7 +3177,7 @@ def analyze_photo(automatic=False,generate=False):
    if photo!=source_photo or photo_revision!=source_revision: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
-    output.insert('end','\n\n已略過外觀辨識，繼續處理人臉（如有 MICA）並預覽共用母模。'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person()
+    output.insert('end','\n\n已略過外觀辨識，繼續處理人臉（如有 MICA）並預覽共用母模。'); appearance.clear(); appearance.update(manual_colors); hair_style.set('依照片自動'); workspace.sync_person()
    else: say('AI 辨識完成，準備獨立 MICA 人臉及 CH-Human 母模')
    if not (Path(mica.get())/'demo.py').is_file():
     status.set('無 MICA：僅預覽共用母模'); auto_preview_pending=True; finish_auto_preview()
@@ -2945,10 +3200,10 @@ def analyze_photo(automatic=False,generate=False):
    if not auto and data.get('_review'):
     if messagebox.askyesno('確認候選外觀','是否將報告中標為待確認的候選值也套用？請先確認照片中的顏色與髮型。',parent=win):
      data={**data['_review'],**data}
-   new=photo_preview_parameters(data)
-   for k in (*PHOTO_COLORS,'hair_style','hair_fringe','top_style','bottom_style','garment_type','neckline','eye_size'): appearance.pop(k,None)
+   new=photo_preview_parameters(data); new.update(manual_colors)
+   for k in (*PHOTO_COLORS,'hair_style','hair_fringe','hair_length','top_style','bottom_style','garment_type','neckline','eye_size'): appearance.pop(k,None)
    appearance.update(new); workspace.sync_person()
-   hair_style.set({'short':'短髮','long':'長髮','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭'}.get(new.get('hair_style'),'依照片自動'))
+   hair_style.set({'short':'短髮','medium':'及肩髮','long':'長髮','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭'}.get(new.get('hair_style'),'依照片自動'))
    if not new:
     if auto: say('此照片沒有可自動套用的已確認參數，使用預設外觀。'); return
     raise ValueError('沒有可套用的可見外觀參數')
@@ -4077,5 +4332,11 @@ def close_child_escape(event):
  except tk.TclError: return 'break'
 root.bind_all('<Escape>',close_child_escape,add='+')
 root.after(100,detect)
-root.protocol('WM_DELETE_WINDOW',root.destroy)
+root.after(150,init_photo_drop)
+preview.bind('<Button-1>',photo_color_pick,add='+')
+def close_studio():
+ drop=getattr(root,'photo_drop',None)
+ if drop:drop.close()
+ root.destroy()
+root.protocol('WM_DELETE_WINDOW',close_studio)
 poll(); root.mainloop()
