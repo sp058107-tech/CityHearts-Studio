@@ -27,6 +27,28 @@ def fixture_cache(ns):
     by_url={ns['CH_HUMAN_RAW']+rel:payloads[name] for name,(rel,_) in ns['CH_HUMAN_SOURCES'].items()}
     return payloads,by_url
 
+class FaceCanvasTests(unittest.TestCase):
+    def test_uv_pixels_and_depth_not_flat_triangle_colors(self):
+        import numpy as np
+        from PIL import Image
+        ns={'np':np,'Image':Image,'Path':Path}
+        exec(compile(ast.Module(body=[FUNCTIONS[n] for n in ('render_face_preview','load_preview_atlas')],type_ignores=[]),str(SOURCE),'exec'),ns)
+        v=np.array([[-.45,-.45,.3],[.45,-.45,.3],[0,.45,.3],[-.45,-.45,-.3],[.45,-.45,-.3],[0,.45,-.3]])
+        f=np.array([[0,1,2],[3,4,5]])
+        uv=np.array([[0,0],[1,0],[.5,1],[0,0],[1,0],[.5,1]])
+        pix=np.zeros((64,64,3),dtype=np.uint8); pix[:,:,0]=np.arange(64)*4; pix[:,:,1]=np.arange(64)[:,None]*4; pix[:,:,2]=50
+        im=np.array(ns['render_face_preview'](v,f,100,100,1,np.array([[255,255,255],[0,0,0]]),(uv,pix,np.array([True,False]))))
+        # Visible near triangle has many interpolated colours, far triangle cannot cover it.
+        self.assertGreater(len(np.unique(im[55,30:70],axis=0)),30)
+        self.assertGreater(im[55,65,0],im[55,35,0])
+        self.assertGreater(im[65,50,1],im[30,50,1])
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'face.obj'
+            Image.fromarray(pix).save(path.parent/'skin.png')
+            path.write_text(''.join(f'vt {a} {b}\n' for a,b in uv)+'vt 0.003 0.997\nf 1/1 2/2 3/3\nf 4/7 5/7 6/7\n')
+            atlas=ns['load_preview_atlas'](path,v,f)
+            self.assertIsNotNone(atlas); self.assertEqual(atlas[2].tolist(),[True,False])
+            self.assertIsNone(ns['load_preview_atlas'](path,v,f[::-1]))
 class HumanAssetTests(unittest.TestCase):
     def test_cache_download_once_and_shape_specific(self):
         ns=state(); data,by_url=fixture_cache(ns); calls=[]
@@ -155,12 +177,17 @@ assert any(abs(body.data.vertices[i].co.y-world[idx].y)>1e-5 for i,idx in enumer
 bm=bmesh.new();bm.from_mesh(body.data)
 assert all(len(e.link_faces)==2 for e in bm.edges);bm.free()
 assert hair_object and hair_object['ch_hair_style']=='updo' and hair_object.parent==rig
+assert brow_object and brow_object.parent==rig and len(brow_object.data.polygons)>100
+assert all(o.get('ch_detailed_eye') and len(o.data.vertices)>1500 for o,_ in eyeobjects)
+assert all({0,1,2,3,4}==set(p.material_index for p in o.data.polygons) for o,_ in eyeobjects)
+assert robe_object and robe_object['ch_garment_preset']=='robe' and robe_object.parent==rig
+assert all(abs(sum(g.weight for g in v.groups)-1)<1e-5 for v in robe_object.data.vertices)
 assert all(abs(sum(g.weight for g in v.groups)-1)<1e-5 for v in hair_object.data.vertices)
 assert '融合成功' in scene['ch_human_result']
 print('CH-FACE-HAIR-QA-OK')
 """
             script=tmp/'verify.py';script.write_text(ns['CH_HUMAN_RUNTIME']+'\n'+check)
-            args={'preset':'female','height_cm':168,'hair_style':'updo','motion':'sway','face_obj':str(face),'face_atlas':str(tmp/'skin.png')}
+            args={'preset':'female','height_cm':168,'hair_style':'updo','garment_type':'robe','motion':'sway','face_obj':str(face),'face_atlas':str(tmp/'skin.png')}
             r=subprocess.run([blender,'-b','-t','2','--factory-startup','--python-exit-code','1','--python',str(script),'--',str(assets),json.dumps(args)],capture_output=True,text=True,timeout=100)
             self.assertEqual(r.returncode,0,r.stdout+r.stderr)
             self.assertIn('CH-FACE-HAIR-QA-OK',r.stdout)
