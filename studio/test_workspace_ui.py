@@ -89,6 +89,7 @@ def namespace():
         CH_PROVIDERS=(),ReferenceStore=lambda:SimpleNamespace(list_assets=lambda:[],root=Path(".")),
         ReferenceMemory=lambda:SimpleNamespace(entries=lambda:[]),
         eye_preview=lambda *a,**kw:calls.append(("eye",a,kw)),
+        preview_human_template=lambda *a,**kw:calls.append(("mother",a,kw)),
         gpu_preview=lambda:calls.append(("gpu",(),{})),
         reference_motion_preset=lambda mode:{"learned":False},detect=lambda:None)
     functions=["StudioWorkspace","design_reference_records"]+list(PAGES)
@@ -146,7 +147,7 @@ class WorkspaceTests(unittest.TestCase):
         mode=next(x.kw["textvariable"] for x in widgets if "獨立眼球" in x.kw.get("values",[]))
         motion=next(x.kw["textvariable"] for x in widgets if "前進步行" in x.kw.get("values",[]))
         button=next(x for x in widgets if x.kw.get("text")=="套用並預覽")
-        for selection in ["原始模型（GPU）","獨立眼球","眉毛與睫毛","髮型細節","完整人物"]:
+        for selection in ["原始模型（GPU）","獨立眼球","眉毛與睫毛","髮型細節","完整人物（照片實驗）"]:
             mode.set(selection); button.kw["command"]()
         self.assertEqual([c[0] for c in calls],["gpu","eye","eye","eye","eye"])
         self.assertEqual(calls[1][1],())
@@ -155,6 +156,19 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(calls[4][2]["full_body"])
         motion.set("站立"); button.kw["command"]()
         self.assertEqual(ns["appearance"]["motion_preview"],"sway")
+
+    def test_mother_preview_routes_preset_without_face(self):
+        ns,w,calls=namespace(); page=Widget(); ns["body_editor"](page)
+        widgets=list(descendants(page))
+        mode=next(x.kw["textvariable"] for x in widgets if "CH-Human 共用母模" in x.kw.get("values",[]))
+        gender=next(x.kw["textvariable"] for x in widgets if "男性母模" in x.kw.get("values",[]))
+        self.assertEqual(mode.get(),"CH-Human 共用母模")
+        button=next(x for x in widgets if x.kw.get("text")=="套用並預覽")
+        button.kw["command"]()
+        gender.set("男性母模"); button.kw["command"]()
+        self.assertEqual([x[0] for x in calls],["mother","mother"])
+        self.assertEqual([x[1][0] for x in calls],["female","male"])
+        self.assertEqual(calls[0][1][1]["height_cm"],165)
 
     def test_menu_registration_and_no_legacy_sidebar_buttons(self):
         labels=set()
