@@ -1,0 +1,64 @@
+"""Regression tests for strict, two-pass photo observation and preview boundaries."""
+import ast
+import io
+import json
+from pathlib import Path
+import unittest
+SOURCE=Path(__file__).with_name('studio.py')
+TREE=ast.parse(SOURCE.read_text(encoding='utf-8'))
+NAMES={'PHOTO_ANALYSIS_FIELDS','PHOTO_ENUMS','PHOTO_COLORS','photo_analysis_prompt','parse_photo_analysis','photo_preview_parameters','observe_photo'}
+nodes=[n for n in TREE.body if (isinstance(n,ast.Assign) and isinstance(n.targets[0],ast.Name) and n.targets[0].id in NAMES) or (isinstance(n,ast.FunctionDef) and n.name in NAMES)]
+NS={'json':json}
+exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SOURCE),'exec'),NS)
+
+def parse(part,values,clear=None):
+    return NS['parse_photo_analysis'](json.dumps({'appearance':values,'clear':list(values) if clear is None else clear}),part)
+
+class PhotoAnalysisTests(unittest.TestCase):
+    def test_invalid_numeric_ratios_and_unconfirmed_colors_rejected(self):
+        result=parse('head',{'hair_style':'updo','hair_length':0.8,'hair_amount':1.2,'eye_shape_size':.95,'skin_color':'#e3c4aa','hair_color':'#600080'},['hair_style','hair_length','hair_amount','eye_shape_size','skin_color'])
+        self.assertEqual(result,{'hair_style':'updo','skin_color':'#e3c4aa'})
+        self.assertEqual(NS['photo_preview_parameters'](result),{'skin_color':'#e3c4aa'})
+
+    def test_upper_body_cannot_claim_bottom_or_full_body(self):
+        result=parse('clothing',{'scope':'upper_body','body_proportion':'slender','garment_type':'robe','garment_pattern':'floral','top_color':'#9B6454','top_style':'long_sleeve','bottom_style':'skirt','bottom_color':'#FFFFFF'})
+        self.assertEqual(result,{'scope':'upper_body','garment_type':'robe','garment_pattern':'floral','top_color':'#9b6454','top_style':'long_sleeve'})
+        self.assertEqual(NS['photo_preview_parameters'](result),{'top_color':'#9b6454'})
+
+    def test_full_body_keeps_supported_visible_values(self):
+        result=parse('clothing',{'scope':'full_body','body_proportion':'athletic','top_style':'short_sleeve','garment_type':'shirt','bottom_style':'pants','bottom_color':'#223344'})
+        self.assertEqual(NS['photo_preview_parameters'](result),{'top_style':'short_sleeve','bottom_style':'pants','bottom_color':'#223344'})
+
+    def test_missing_scope_never_invents_clothes(self):
+        self.assertEqual(parse('clothing',{'top_color':'#270000','bottom_style':'pants','body_proportion':'slender'}),{})
+
+    def test_invalid_payload_and_fenced_json(self):
+        with self.assertRaises(ValueError): NS['parse_photo_analysis']('{"appearance":{}}','head')
+        result=NS['parse_photo_analysis']('~~~json\n{"appearance":{"hair_color":"#000000",},"clear":["hair_color"]}\n~~~','head')
+        self.assertEqual(result,{'hair_color':'#000000'})
+
+    def test_two_pass_requests_and_partial_result(self):
+        calls=[]
+        class Opener:
+            def open(self,request,timeout):
+                calls.append((request.full_url,json.loads(request.data)))
+                if len(calls)==2: raise ValueError("wardrobe unavailable")
+                answer=json.dumps({"appearance":{"hair_style":"updo"},"clear":["hair_style"]})
+                return io.BytesIO(json.dumps({"choices":[{"message":{"content":answer}}]}).encode())
+        report,warnings=NS["observe_photo"]("http://127.0.0.1:1234/v1","test","data:image/jpeg;base64,fixture",opener=Opener())
+        self.assertEqual(report,{"hair_style":"updo"})
+        self.assertEqual(len(warnings),1); self.assertEqual(len(calls),2)
+        self.assertTrue(all(url=="http://127.0.0.1:1234/v1/chat/completions" for url,_ in calls))
+        self.assertIn("髮髻",calls[0][1]["messages"][0]["content"][0]["text"])
+        self.assertIn("古裝長袍",calls[1][1]["messages"][0]["content"][0]["text"])
+        self.assertTrue(all(item["messages"][0]["content"][1]["image_url"]["url"]=="data:image/jpeg;base64,fixture" for _,item in calls))
+        with self.assertRaises(ValueError):
+            NS["observe_photo"]("https://external.example/v1","test","private",opener=Opener())
+        self.assertEqual(len(calls),2)
+
+    def test_requests_focus_separate_fields(self):
+        prompt=NS['photo_analysis_prompt']
+        self.assertIn('updo',prompt('head')); self.assertNotIn('bottom_style',prompt('head'))
+        self.assertIn('robe',prompt('clothing')); self.assertNotIn('hair_style',prompt('clothing'))
+
+if __name__=='__main__':unittest.main()
