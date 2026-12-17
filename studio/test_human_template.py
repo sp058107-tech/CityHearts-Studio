@@ -135,6 +135,42 @@ class HumanBlenderTests(unittest.TestCase):
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
                 self.assertIn('CH-HUMAN-QA-OK '+gender,r.stdout)
 
+class DistinctCharacterTests(unittest.TestCase):
+    def test_real_mesh_silhouette_front_side_and_shape(self):
+        import numpy as np
+        from PIL import Image, ImageDraw
+        ns=state(); ns.update(np=np,Image=Image,ImageDraw=ImageDraw)
+        assets=Path(os.environ.get('CH_HUMAN_SOURCE',ROOT/'mother_mesh_qa'/'source'))
+        if not all((assets/name).is_file() for name in ns['CH_HUMAN_SOURCES']): self.skipTest('requires cached CC0 source')
+        exec(compile(ast.Module(body=[FUNCTIONS[n] for n in ('read_human_silhouette','human_silhouette_image')],type_ignores=[]),str(SOURCE),'exec'),ns)
+        geo=ns['read_human_silhouette'](assets,'female')
+        self.assertEqual(geo[0].shape,(13380,3)); self.assertEqual(geo[1].shape,(13378,4))
+        settings=[165,40,34,28,36,1,.47]
+        def render(side=False):
+            return np.array(ns['human_silhouette_image'](geo,settings,320,600,side))
+        a=render(); b=render(True); settings[3]=43; c=render()
+        self.assertGreater(np.count_nonzero(a!=b),3000)
+        self.assertGreater(np.count_nonzero(a!=c),100)
+    def test_long_fringe_sleeveless_mother_with_neutral_bottom(self):
+        blender=shutil.which('blender'); ns=state()
+        assets=Path(os.environ.get('CH_HUMAN_SOURCE',ROOT/'mother_mesh_qa'/'source'))
+        if not blender or not all((assets/name).is_file() for name in ns['CH_HUMAN_SOURCES']): self.skipTest('requires Blender and source')
+        with tempfile.TemporaryDirectory() as tmp:
+            script=Path(tmp)/'test.py'; script.write_text(ns['CH_HUMAN_RUNTIME']+"""
+assert hair_object['ch_hair_style']=='long' and hair_object['ch_hair_fringe']=='straight'
+assert any(v.co.z<height*.78 and v.co.y<-height*.025 for v in hair_object.data.vertices)
+assert outfit['ch_sleeve']=='sleeveless'
+assert not any(abs(p.center.x)>height*.13 and p.center.z>height*.55 for p in outfit.data.polygons)
+assert {p.material_index for p in outfit.data.polygons}=={0,1}
+assert robe_object is None
+assert len(body.data.vertices)==13380 and len(rig.data.bones)==163
+print('DISTINCT-PERSON-OK')
+""")
+            args={'preset':'female','top_style':'sleeveless','hair_style':'long','hair_fringe':'straight','top_color':'#e5d3bd'}
+            r=subprocess.run([blender,'-b','-t','2','--factory-startup','--python-exit-code','1','--python',str(script),'--',str(assets),json.dumps(args)],capture_output=True,text=True,timeout=100)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            self.assertIn('DISTINCT-PERSON-OK',r.stdout)
+
 class FaceTransferTests(unittest.TestCase):
     def test_frontal_fit_local_atlas_hair_and_neck_continuity(self):
         import numpy as np
@@ -159,21 +195,27 @@ class FaceTransferTests(unittest.TestCase):
                         out.write(f'f {a} {b} {c+1} {c}\n')
             k=np.tile([0.,0.,.045],(68,1)); k[36:42]=[-.032,.030,.040]; k[42:48]=[.032,.030,.040]
             k[8]=[0,-.082,.045]; k[30]=[0,-.014,.073]
+            for j in range(2,8):
+                half=.071-.006*(j-2); yy=-.025-.007*(j-2)
+                k[j]=[-half,yy,.045];k[16-j]=[half,yy,.045]
             np.save(tmp/'kpt68.npy',k); Image.new('RGB',(128,128),(185,142,117)).save(tmp/'skin.png')
             check="""
 import bmesh
 assert body['ch_face_fit_vertices']>100,body['ch_face_status']
 assert body['ch_face_fit_max_m']<=height*.006
 assert body['ch_face_texture']
+assert abs(skin.diffuse_color[0]-((185/255+.055)/1.055)**2.4)<.003,skin.diffuse_color[:]
 assert len(body.data.vertices)==13380 and len(body.data.polygons)==13378
 assert len(body.data.uv_layers)==2
 assert body.data.color_attributes.get('CH_FaceBlend') and body.data.color_attributes.get('CH_FacePreview')
 assert any(im.packed_file for im in bpy.data.images)
 for i,idx in enumerate(ids):
  q=world[idx]; v=body.data.vertices[i].co
- assert abs(v.x-q.x)<1e-8 and abs(v.z-q.z)<1e-8
+ assert abs(v.x-q.x)<=height*.004 and abs(v.z-q.z)<1e-8
  if q.z<height*.871: assert (v-q).length<1e-8
 assert any(abs(body.data.vertices[i].co.y-world[idx].y)>1e-5 for i,idx in enumerate(ids))
+assert body['ch_face_contour_fit']
+assert any(abs(body.data.vertices[i].co.x-world[idx].x)>1e-6 for i,idx in enumerate(ids))
 bm=bmesh.new();bm.from_mesh(body.data)
 assert all(len(e.link_faces)==2 for e in bm.edges);bm.free()
 assert hair_object and hair_object['ch_hair_style']=='updo' and hair_object.parent==rig
