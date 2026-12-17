@@ -255,4 +255,50 @@ class WorkspaceTests(unittest.TestCase):
         else: self.fail("Tab registry missing")
 
 
+class PhotoDropTests(unittest.TestCase):
+    def test_unicode_drop_and_cleanup(self):
+        import ctypes
+        ns={};exec(compile(ast.Module(body=[NODES['read_windows_drop']],type_ignores=[]),str(SOURCE),'exec'),ns)
+        filenames=[r'C:\相片 資料夾\角色 1.PNG',r'C:\照片\圖.webp']
+        class Shell:
+            finished=[]
+            def DragQueryFileW(self,handle,index,out,length):
+                if index==0xffffffff:return len(filenames)
+                if out is None:return len(filenames[index])
+                out.value=filenames[index];return len(out.value)
+            def DragFinish(self,handle):self.finished.append(handle)
+        sh=Shell(); self.assertEqual(ns['read_windows_drop'](sh,77,ctypes.create_unicode_buffer),filenames);self.assertEqual(sh.finished,[77])
+        class Failure(Shell):
+            def DragQueryFileW(self,*a):raise RuntimeError('invalid HDROP')
+        with self.assertRaises(RuntimeError):ns['read_windows_drop'](Failure(),88,ctypes.create_unicode_buffer)
+        self.assertEqual(sh.finished,[77,88])
+
+    def test_import_validation_multiple_and_busy(self):
+        notices=[]; imported=[]
+        ns={'Path':Path,'PHOTO_SUFFIXES':('.jpg','.jpeg','.png','.webp','.bmp'),'busy':False,
+            'messagebox':SimpleNamespace(showinfo=lambda *a:notices.append(a),showwarning=lambda *a:notices.append(a),showerror=lambda *a:notices.append(a)),
+            'set_source_photo':lambda path:imported.append(path) or True}
+        exec(compile(ast.Module(body=[NODES['import_photo_paths']],type_ignores=[]),str(SOURCE),'exec'),ns)
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'照片 1.PNG'; q=Path(folder)/'照片 2.webp'; p.touch();q.touch(); bad=Path(folder)/'not-photo.txt';bad.touch()
+            self.assertFalse(ns['import_photo_paths']([bad]));self.assertEqual(imported,[])
+            self.assertTrue(ns['import_photo_paths']([bad,p,p]));self.assertEqual(imported,[p])
+            self.assertFalse(ns['import_photo_paths']([p,q],choose_one=lambda _:None))
+            self.assertTrue(ns['import_photo_paths']([p,q],choose_one=lambda ps:ps[-1]));self.assertEqual(imported,[p,q])
+            ns['busy']=True;self.assertFalse(ns['import_photo_paths']([p]));self.assertEqual(imported,[p,q])
+
+    def test_new_photo_resets_manual_color_and_invalid_source_is_non_destructive(self):
+        from PIL import Image,ImageOps
+        from unittest.mock import Mock
+        preview=Mock(); old='old.png'; dummy=object(); ns={'Path':Path,'Image':Image,'ImageOps':ImageOps,'ImageTk':SimpleNamespace(PhotoImage=lambda im:dummy),'preview':preview,'photo':old,'photo_revision':7,
+            'PHOTO_SUFFIXES':('.png','.jpg'),'auto_preview_pending':True,'photo_pick_target':('hair_color',7),'manual_colors':{'hair_color':'#ff0000'},'appearance':{'hair_style':'long'},'clear_generated_face':Mock(),
+            'hair_style':Var('長髮'),'workspace':SimpleNamespace(sync_person=Mock()),'reset_online_references':Mock(),'status':Var(),'say':lambda *_:None}
+        exec(compile(ast.Module(body=[NODES['set_source_photo']],type_ignores=[]),str(SOURCE),'exec'),ns)
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'新照片.png';Image.new('RGB',(90,100),'#123456').save(p)
+            with self.assertRaises(ValueError):ns['set_source_photo'](Path(folder)/'missing.png')
+            self.assertEqual(ns['photo'],old);self.assertEqual(ns['photo_revision'],7)
+            self.assertTrue(ns['set_source_photo'](p));self.assertEqual(ns['photo'],p);self.assertEqual(ns['photo_revision'],8)
+            self.assertEqual(ns['appearance'],{});self.assertEqual(ns['manual_colors'],{});self.assertIsNone(ns['photo_pick_target']);self.assertFalse(ns['auto_preview_pending']);ns['clear_generated_face'].assert_called_once()
+
 if __name__=="__main__": unittest.main()
