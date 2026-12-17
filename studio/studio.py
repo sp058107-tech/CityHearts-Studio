@@ -25,18 +25,90 @@ def left_wheel(e):
   if widget==left_shell:
    if isinstance(e.widget,ttk.Combobox): return
    left_scroll.yview_scroll(-int(e.delta/120) if abs(e.delta)>=120 else (-1 if e.delta>0 else 1),'units'); return 'break'
+  if hasattr(widget,'body_wheel'): return widget.body_wheel(e)
   widget=getattr(widget,'master',None)
 root.bind_all('<MouseWheel>',left_wheel,add='+')
 ttk.Label(left,text='原始參考照片（獨立保存）').pack(); preview=ttk.Label(left,text='尚未匯入照片'); preview.pack(pady=8)
-status=tk.StringVar(value='等待操作'); ttk.Label(right,textvariable=status).pack(fill='x'); canvas=tk.Canvas(right,bg='#202733',highlightthickness=0); canvas.pack(fill='both',expand=True); ttk.Label(right,text='拖曳旋轉｜滾輪縮放｜灰模／照片投影材質預覽（實驗版）').pack()
-log=tk.Text(root,height=9,wrap='word'); log.pack(fill='x',padx=8,pady=8)
+class StudioWorkspace:
+ # All editing and management tools live in persistent, lazily built main-window tabs.
+ def __init__(self, parent):
+  self.book=ttk.Notebook(parent); self.book.pack(fill='both',expand=True)
+  self.preview=ttk.Frame(self.book,padding=4); self.book.add(self.preview,text='模型預覽')
+  self.groups={}; self.pages={}; self.built=set(); self.building=set(); self.active=None
+  self.book.bind('<<NotebookTabChanged>>',lambda e:self._changed(),add='+')
+ def register(self,group,label,builder):
+  if group not in self.groups:
+   frame=ttk.Frame(self.book,padding=3); self.book.add(frame,text=group)
+   tabs=ttk.Notebook(frame); tabs.pack(fill='both',expand=True)
+   self.groups[group]=(frame,tabs)
+   tabs.bind('<<NotebookTabChanged>>',lambda e,g=group:self._changed(g),add='+')
+  frame,tabs=self.groups[group]
+  page=ttk.Frame(tabs,padding=4); tabs.add(page,text=label)
+  self.pages[(group,label)]=(page,builder)
+ def _changed(self,group=None):
+  # Hidden notebooks may send tab events on construction; never start their tasks yet.
+  selected=self.book.select()
+  if selected==str(self.preview): self.active=None; return
+  for name,(frame,tabs) in self.groups.items():
+   if selected==str(frame) and (group is None or group==name):
+    chosen=tabs.select()
+    for key,(page,builder) in self.pages.items():
+     if key[0]==name and str(page)==chosen: self._activate(key); return
+ def _activate(self,key):
+  self._ensure(key)
+  if self.active!=key:
+   self.active=key; page,_=self.pages[key]
+   callback=getattr(page,'on_show',None)
+   if callback:
+    try: callback()
+    except Exception as exc: say('頁面重新整理失敗：'+str(exc))
+ def _ensure(self,key):
+  if key in self.built or key in self.building: return
+  page,builder=self.pages[key]; self.building.add(key)
+  try:
+   builder(page); self.built.add(key)
+  except Exception as exc:
+   for child in page.winfo_children(): child.destroy()
+   for attr in ('on_show','sync_appearance','body_wheel'):
+    if hasattr(page,attr): delattr(page,attr)
+   ttk.Label(page,text='無法開啟此功能：'+str(exc),wraplength=600).pack(padx=12,pady=12)
+   ttk.Button(page,text='重試',command=lambda:self.retry(key)).pack(pady=4)
+   self.built.add(key)
+  finally: self.building.discard(key)
+ def retry(self,key):
+  page,_=self.pages[key]
+  for child in page.winfo_children(): child.destroy()
+  self.built.discard(key)
+  if self.active==key: self.active=None; self._activate(key)
+  else: self._ensure(key)
+ def open(self,group,label):
+  frame,tabs=self.groups[group]; page,_=self.pages[(group,label)]
+  # Choose the desired child before exposing the group to avoid starting the default tab.
+  tabs.select(page); self.book.select(frame); self._activate((group,label))
+ def home(self):
+  self.book.select(self.preview); self.active=None
+ def is_home(self):
+  return self.book.select()==str(self.preview)
+ def sync_person(self):
+  entry=self.pages.get(('人物編輯','外觀、體型與動畫'))
+  if entry:
+   fn=getattr(entry[0],'sync_appearance',None)
+   if fn: fn()
+
+status=tk.StringVar(value='等待操作'); ttk.Label(right,textvariable=status).pack(fill='x')
+workspace=StudioWorkspace(right)
+canvas=tk.Canvas(workspace.preview,bg='#202733',highlightthickness=0); canvas.pack(fill='both',expand=True)
+preview_actions=ttk.Frame(workspace.preview); preview_actions.pack(fill='x',pady=(4,0))
+ttk.Label(preview_actions,text='拖曳旋轉｜滾輪縮放').pack(side='left')
+ttk.Button(preview_actions,text='3D 人物編輯',command=lambda:body_editor()).pack(side='right')
+log=tk.Text(root,height=5,wrap='word'); log.pack(fill='x',padx=8,pady=8)
 def say(s): log.insert('end',str(s)+'\n'); log.see('end')
 def choose():
  global photo
  p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')]);
  if not p:return
  try:
-  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); reset_online_references(); say('照片：'+p); return True
+  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references(); say('照片：'+p); return True
 
  except Exception as e: messagebox.showerror('照片錯誤',str(e))
 def readobj(p):
@@ -172,9 +244,15 @@ def export():
  p=filedialog.asksaveasfilename(defaultextension='.obj',filetypes=[('OBJ','*.obj')]);
  if p:shutil.copyfile(mesh,p);say('已匯出 '+p)
 def openmesh():
+ workspace.home()
  p=filedialog.askopenfilename(filetypes=[('OBJ','*.obj')]);
  if p:load(Path(p))
-for label,fn in [('匯入人物照片',choose),('AI 一鍵辨識及生成 3D 人物',run),('生成／重做照片貼圖',texture_run),('切換灰模／貼圖',toggle),('匯出貼圖模型',export_texture),('開啟既有 OBJ',openmesh),('檢查 FLAME 拓撲與 UV',check),('匯出 OBJ',export),('開啟模型資料夾',lambda: os.startfile(str(mesh.parent)) if mesh else None)]:ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
+for label,fn in [('匯入人物照片',choose),('AI 一鍵生成 3D 人物',run),('開啟既有 OBJ',openmesh),('切換灰模／貼圖',toggle)]:
+ ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
+model_tools=ttk.Menubutton(left,text='模型工具 ▾'); model_menu=tk.Menu(model_tools,tearoff=False)
+for label,fn in [('生成／重做照片貼圖',texture_run),('匯出貼圖模型',export_texture),('匯出 OBJ',export),('檢查 FLAME 拓撲與 UV',check),('開啟模型資料夾',lambda:os.startfile(str(mesh.parent)) if mesh else None)]:
+ model_menu.add_command(label=label,command=fn)
+model_tools.configure(menu=model_menu); model_tools.pack(fill='x',pady=4)
 def detect():
  home=Path.home(); candidates=[Path(mica.get()),home/'Downloads/MICA',home/'Desktop/MICA',home/'Documents/MICA',base.parent/'MICA']
  for folder in [home/'Downloads',home/'Desktop',home/'Documents']:
@@ -1138,7 +1216,7 @@ for screen in bpy.data.screens:
    sp=area.spaces.active; sp.shading.type='MATERIAL' if params.get('material_preview',False) else 'SOLID'; sp.shading.color_type='TEXTURE'; sp.overlay.show_overlays=bool(params.get('show_rig',False)); sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
  managed_blender_preview(exe,script,[str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
- say('已啟動完整人物預覽，可在 Blender 另存 blend；人體仍是程序化原型。' if full_body else '獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
+ say('已啟動完整人物預覽，可在 Blender 另存 blend；人體仍是程序化原型。' if full_body else '細節預覽已更新：五官位置為估算，可在 Blender 調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
  exe=tools.get('Blender')
@@ -1165,9 +1243,9 @@ if pts:
 """,encoding='utf-8')
  managed_blender_preview(exe,script,[str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
-def body_editor():
- exe=tools.get('Blender')
- win=tk.Toplevel(root); win.title('人物體型即時預覽'); win.geometry('900x650'); win.minsize(650,500)
+def body_editor(win=None):
+ if win is None: return workspace.open('人物編輯','外觀、體型與動畫')
+ preview_bar=ttk.Frame(win); preview_bar.pack(side='top',fill='x',padx=6,pady=4)
  panel=ttk.Frame(win); panel.pack(side='left',fill='y',padx=8)
  scroll=tk.Canvas(panel,width=300,highlightthickness=0)
  bar=ttk.Scrollbar(panel,orient='vertical',command=scroll.yview)
@@ -1177,8 +1255,9 @@ def body_editor():
  controls.bind('<Configure>',lambda e:scroll.configure(scrollregion=scroll.bbox('all')))
  scroll.bind('<Configure>',lambda e:scroll.itemconfigure(slot,width=e.width))
  def wheel(e):
-  if str(e.widget).startswith(str(panel)): scroll.yview_scroll(-int(e.delta/120),'units')
- win.bind('<MouseWheel>',wheel,add='+')
+  if str(e.widget).startswith(str(panel)) and not isinstance(e.widget,ttk.Combobox): scroll.yview_scroll(-int(e.delta/120),'units'); return 'break'
+ # Child widgets route wheel events through the root binding below.
+ win.body_wheel=wheel
  view=tk.Canvas(win,bg='#202733',highlightthickness=0); view.pack(side='right',fill='both',expand=True,padx=8,pady=8)
  specs=[('身高 cm',140,200,165),('肩寬 cm',30,55,40),('胸部寬度 cm',24,48,34),('腰部寬度 cm',20,45,28),('臀部寬度 cm',26,50,36),('手臂粗細倍率',.65,1.5,1),('腿部長度比例',.40,.55,.47)]
  vals=[]; labels=[]
@@ -1213,11 +1292,34 @@ def body_editor():
   view.create_text(w/2,ht-12,text=f'身高 {h:.1f} cm ｜ {angle.get()}',fill='white')
  def changed(x,out):
   out.configure(text=f'{float(x):.2f}'); redraw()
- for label,lo,hi,default in specs:
-  v=tk.DoubleVar(value=default); vals.append(v)
+ preview_kind=tk.StringVar(value='完整人物')
+ motion_choice=tk.StringVar(value='靜止')
+ first=ttk.Frame(preview_bar); first.pack(fill='x',pady=2)
+ ttk.Label(first,text='3D 預覽').pack(side='left',padx=(0,4))
+ ttk.Combobox(first,textvariable=preview_kind,values=['完整人物','原始模型（GPU）','獨立眼球','眉毛與睫毛','髮型細節','體型比例示意'],state='readonly',width=18).pack(side='left',fill='x',expand=True)
+ def chosen_hair():
+  return {'短髮':'short','長髮':'long'}.get(hair_style.get(),appearance.get('hair_style'))
+ def combined_preview():
+  selected=preview_kind.get(); hairstyle=chosen_hair()
+  if selected=='完整人物':
+   preview_character({'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}[motion_choice.get()])
+  elif selected=='原始模型（GPU）': gpu_preview()
+  elif selected=='獨立眼球': eye_preview()
+  elif selected=='眉毛與睫毛': eye_preview(True)
+  elif selected=='髮型細節': eye_preview(True,hairstyle or 'short',preserve_texture=True)
+  else: preview_body()
+ ttk.Button(first,text='套用並預覽',command=combined_preview).pack(side='right',padx=(6,0))
+ second=ttk.Frame(preview_bar); second.pack(fill='x',pady=2)
+ ttk.Label(second,text='髮型').pack(side='left',padx=(0,4))
+ ttk.Combobox(second,textvariable=hair_style,values=['依照片自動','短髮','長髮'],state='readonly',width=11).pack(side='left',fill='x',expand=True,padx=(0,6))
+ ttk.Label(second,text='人物動作').pack(side='left',padx=(0,4))
+ ttk.Combobox(second,textvariable=motion_choice,values=['靜止','站立','原地步行','前進步行','轉身'],state='readonly',width=11).pack(side='left',fill='x',expand=True)
+ ttk.Label(controls,text='人體比例').pack(anchor='w',padx=8,pady=4)
+ for key,(label,lo,hi,default) in zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),specs):
+  initial=float(appearance.get(key,default)); v=tk.DoubleVar(value=initial); vals.append(v)
   row=ttk.Frame(controls); row.pack(fill='x',padx=8,pady=5)
   ttk.Label(row,text=label).pack(side='left')
-  out=ttk.Label(row,text=f'{default:.2f}'); out.pack(side='right'); labels.append(out)
+  out=ttk.Label(row,text=f'{initial:.2f}'); out.pack(side='right'); labels.append(out)
   ttk.Scale(controls,from_=lo,to=hi,variable=v,length=270,command=lambda x,o=out:changed(x,o)).pack(fill='x',padx=8)
  def reset():
   for v,out,(_,lo,hi,d) in zip(vals,labels,specs): v.set(d); out.configure(text=f'{d:.2f}')
@@ -1227,6 +1329,7 @@ def body_editor():
  view.bind('<Configure>',redraw); win.after_idle(redraw)
  def preview_body():
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
+  exe=tools.get('Blender')
   if not exe: messagebox.showwarning('提示','請先偵測 Blender',parent=win); return
   script=base/'body_preview_runtime.py'
   script.write_text("""import bpy,sys,json
@@ -1262,7 +1365,6 @@ for screen in bpy.data.screens:
    area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
 """,encoding='utf-8')
   managed_blender_preview(exe,script,[json.dumps([v.get() for v in vals])])
- ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
  def choose_base_body(kind):
   path=filedialog.askopenfilename(parent=win,title='選擇已授權的'+kind+'無頭人體 OBJ',filetypes=[('OBJ','*.obj')])
   if path:
@@ -1284,13 +1386,17 @@ for screen in bpy.data.screens:
   appearance.update(body_axis='auto',body_scale=1,body_neck=.12,body_depth=0)
   if play and not appearance.get('base_body_obj'): say('使用內建人體骨架與分區蒙皮，無需外部人體 OBJ')
   appearance.update(dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals])))
-  eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
+  hairstyle=chosen_hair()
+  if hairstyle: appearance['hair_style']=hairstyle
+  appearance.update(fit_neck_opening=fit_neck.get(),show_rig=show_rig.get(),material_preview=pbr_preview.get(),match_untextured_skin=match_skin.get(),expression_preview='smile' if smile.get() else 'neutral',expression_strength=smile_strength.get())
+  for key,(var,choices,default) in clothing_vars.items(): appearance[key]=choices[var.get()]
+  eye_preview(True,hairstyle,preserve_texture=True,full_body=True)
  rig_enabled=tk.BooleanVar(value=appearance.get('rig_preview',False))
  ttk.Checkbutton(controls,text='啟用人物骨架（內建／外部人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  show_rig=tk.BooleanVar(value=appearance.get('show_rig',False))
  ttk.Checkbutton(controls,text='顯示骨架（預覽）',variable=show_rig,command=lambda:appearance.update(show_rig=show_rig.get())).pack()
  fit_neck=tk.BooleanVar(value=appearance.get('fit_neck_opening',True))
- ttk.Checkbutton(controls,text='自動適應開放頸口（合適時高領）',variable=fit_neck,command=lambda:appearance.update(fit_neck_opening=fit_neck.get())).pack()
+ ttk.Checkbutton(controls,text='自動貼合頭部頸口',variable=fit_neck,command=lambda:appearance.update(fit_neck_opening=fit_neck.get())).pack()
  pbr_preview=tk.BooleanVar(value=appearance.get('material_preview',False))
  ttk.Checkbutton(controls,text='PBR 材質預覽（較耗 GPU）',variable=pbr_preview,command=lambda:appearance.update(material_preview=pbr_preview.get())).pack()
  match_skin=tk.BooleanVar(value=appearance.get('match_untextured_skin',True))
@@ -1298,8 +1404,10 @@ for screen in bpy.data.screens:
  ttk.Label(controls,text='服裝款式').pack(pady=(7,1))
  top_choices={'短袖':'short_sleeve','長袖':'long_sleeve','無袖':'sleeveless'}
  bottom_choices={'長褲':'pants','短褲':'shorts','裙裝':'skirt'}
+ clothing_vars={}
  for key,choices,default in [('top_style',top_choices,'短袖'),('bottom_style',bottom_choices,'長褲')]:
   var=tk.StringVar(value=next((label for label,val in choices.items() if val==appearance.get(key)),default))
+  clothing_vars[key]=(var,choices,default)
   cb=ttk.Combobox(controls,textvariable=var,values=list(choices),state='readonly'); cb.pack(fill='x',padx=8,pady=2)
   cb.bind('<<ComboboxSelected>>',lambda e,k=key,v=var,c=choices:appearance.update({k:c[v.get()]}))
  smile=tk.BooleanVar(value=appearance.get('expression_preview')=='smile')
@@ -1307,12 +1415,18 @@ for screen in bpy.data.screens:
  smile_strength=tk.DoubleVar(value=appearance.get('expression_strength',.65))
  ttk.Scale(controls,from_=0,to=1,variable=smile_strength,command=lambda v:appearance.update(expression_strength=float(v))).pack(fill='x',padx=8)
 
+ def sync_appearance():
+  keys=('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio')
+  for key,v,out,(_,lo,hi,default) in zip(keys,vals,labels,specs):
+   initial=float(appearance.get(key,default)); v.set(initial); out.configure(text=f'{initial:.2f}')
+  rig_enabled.set(appearance.get('rig_preview',False)); show_rig.set(appearance.get('show_rig',False))
+  fit_neck.set(appearance.get('fit_neck_opening',True)); pbr_preview.set(appearance.get('material_preview',False))
+  match_skin.set(appearance.get('match_untextured_skin',True)); smile.set(appearance.get('expression_preview')=='smile')
+  smile_strength.set(appearance.get('expression_strength',.65))
+  for key,(var,choices,default) in clothing_vars.items(): var.set(next((label for label,val in choices.items() if val==appearance.get(key)),default))
+  redraw()
+ win.sync_appearance=sync_appearance
  ttk.Label(controls,text='預設隱藏骨架，可在 Blender 大綱視窗重新顯示。',wraplength=270).pack(pady=2)
- ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
- ttk.Button(controls,text='站立動畫（Blender）',command=lambda:preview_character('sway')).pack(pady=4)
- ttk.Button(controls,text='步行動畫（Blender，原地）',command=lambda:preview_character('walk')).pack(pady=4)
- ttk.Button(controls,text='前進步行（內建人體，單循環）',command=lambda:preview_character('forward')).pack(pady=4)
- ttk.Button(controls,text='轉身動畫（內建人體）',command=lambda:preview_character('turn')).pack(pady=4)
  ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
  ttk.Label(controls,text='預覽共用一個 Blender 視窗；更換人物前請先另存需要保留的場景。',wraplength=270).pack(pady=4)
 appearance={}
@@ -1535,7 +1649,7 @@ def analyze_photo(automatic=False,generate=False):
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
-    output.insert('end','\n\n已略過外觀辨識，繼續生成 MICA 人臉及貼圖。'); appearance.clear(); generate_face(); return
+    output.insert('end','\n\n已略過外觀辨識，繼續生成 MICA 人臉及貼圖。'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); generate_face(); return
    say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
  def begin():
   if win.vision_active: return
@@ -1563,7 +1677,7 @@ def analyze_photo(automatic=False,generate=False):
    if type(size) in (int,float) and .85<=size<=1.15: new['eye_size']=size
    if not new: raise ValueError('沒有可套用的可見外觀參數')
 
-   appearance.clear(); appearance.update(new)
+   appearance.clear(); appearance.update(new); workspace.sync_person()
    if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
    if auto:
     say('AI 已自動套用可見外觀預覽參數')
@@ -1573,10 +1687,10 @@ def analyze_photo(automatic=False,generate=False):
  start=ttk.Button(win,text='開始 AI 辨識',command=begin); start.pack(pady=5)
  ttk.Button(win,text='儲存辨識報告',command=save).pack(pady=5)
  if automatic: begin()
-def image_workflow():
+def image_workflow(win=None):
+ if win is None: return workspace.open('AI 工作台','圖像生成')
  import queue, threading, urllib.request, uuid
  from tkinter import filedialog
- win=tk.Toplevel(root); win.title('AI 圖像生成 - ComfyUI'); win.geometry('650x440')
  workflow=tk.StringVar(); status=tk.StringVar(value='請選擇 ComfyUI API 格式工作流程 JSON')
  ttk.Label(win,text='ComfyUI 本機服務：127.0.0.1:8188').pack(pady=8)
  ttk.Entry(win,textvariable=workflow).pack(fill='x',padx=12)
@@ -1616,9 +1730,9 @@ CH_PROVIDERS=(
  ('CH-Brain','LocalAI',8080,'/v1/models','相容模型服務'),
  ('CH-Image','ComfyUI',8188,'/system_stats','圖像 / 相容工作流程'),
 )
-def model_center():
+def model_center(win=None):
+ if win is None: return workspace.open('AI 工作台','模型庫')
  import threading,queue,urllib.request
- win=tk.Toplevel(root); win.title('CH-Core AI 模型管理中心'); win.geometry('820x560')
  search=tk.StringVar(); status=tk.StringVar(value='等待掃描'); records=[]; q=queue.Queue()
  ttk.Label(win,text='本機模型清單（服務回報，不代表已載入）').pack(pady=6)
  ttk.Entry(win,textvariable=search).pack(fill='x',padx=12)
@@ -1663,9 +1777,9 @@ def model_center():
  btn=ttk.Button(win,text='重新掃描模型',command=scan); btn.pack(pady=3)
  ttk.Button(win,text='複製所選模型 ID',command=copy_id).pack(pady=3)
  scan()
-def core_tasks():
+def core_tasks(win=None):
+ if win is None: return workspace.open('AI 工作台','任務與引擎')
  import threading,queue,urllib.request,time
- win=tk.Toplevel(root); win.title('CH-Core 任務與引擎管理'); win.geometry('760x520')
  jobs=queue.Queue(); events=queue.Queue(); running=False
  provider=tk.StringVar(value='LM Studio'); action=tk.StringVar(value='檢查服務')
  ttk.Combobox(win,textvariable=provider,values=['LM Studio','Ollama','llama.cpp','LocalAI','ComfyUI'],state='readonly').pack(fill='x',padx=12,pady=4)
@@ -1751,9 +1865,9 @@ def core_tasks():
  ttk.Button(win,text='一鍵啟動與檢查',command=one_click).pack(fill='x',padx=12,pady=6)
  ttk.Button(win,text='加入任務佇列',command=enqueue).pack(pady=4)
  ttk.Label(win,text='此佇列僅管理診斷及啟動任務，不會控制其他生成視窗的 GPU 使用。',wraplength=700).pack(pady=4)
-def core_center():
+def core_center(win=None):
+ if win is None: return workspace.open('AI 工作台','AI 服務')
  import threading,queue,urllib.request
- win=tk.Toplevel(root); win.title('CH-Core AI 核心管理'); win.geometry('790x480')
  ttk.Label(win,text='CH-Core — 本機服務登錄與資源偵測').pack(pady=8)
  tree=ttk.Treeview(win,columns=('module','engine','capability','status'),show='headings',height=8)
  for key,label,width in [('module','模組',120),('engine','引擎',140),('capability','能力（依模型）',280),('status','服務狀態',190)]:
@@ -1788,12 +1902,9 @@ def core_center():
   win.after(200,poll_core)
  btn=ttk.Button(win,text='重新偵測 AI 引擎與 GPU',command=scan); btn.pack(pady=4)
  ttk.Label(win,text='服務可連線不代表模型已載入或生成能力已驗證。').pack(pady=4)
- ttk.Button(win,text='AI 任務與引擎管理',command=core_tasks).pack(pady=4)
- ttk.Button(win,text='AI 模型管理中心',command=model_center).pack(pady=4)
- ttk.Button(win,text='多媒體管理中心',command=multimedia_center).pack(pady=4)
  scan()
-def multimedia_center():
- win=tk.Toplevel(root); win.title('AI 多媒體引擎管理中心'); win.geometry('760x540')
+def multimedia_center(win=None):
+ if win is None: return workspace.open('AI 工作台','多媒體')
  ttk.Label(win,text='多媒體引擎登錄與本機工具啟動（生成介面尚待串接）').pack(pady=8)
  registry=[
  ('語音','GPT-SoVITS / CosyVoice / XTTS'),('語音辨識','Whisper / Faster Whisper'),
@@ -1810,7 +1921,6 @@ def multimedia_center():
  ttk.Label(win,textvariable=status,wraplength=700).pack(pady=5)
  def check():
   status.set('FFmpeg：'+(shutil.which('ffmpeg') or 'PATH 未找到')+'；Ollama：'+(shutil.which('ollama') or 'PATH 未找到'))
- ttk.Button(win,text='AI 圖像生成',command=image_workflow).pack(pady=3)
  ttk.Button(win,text='檢查本機命令列工具',command=check).pack(pady=3)
  ttk.Button(win,text='開啟本機 ComfyUI（需先啟動）',command=lambda:webbrowser.open('http://127.0.0.1:8188')).pack(pady=3)
  ttk.Button(win,text='關閉',command=win.destroy).pack(pady=3)
@@ -2367,10 +2477,9 @@ def auto_reference_search(data,endpoint,model):
    if errors: events.put(('log','參考學習注意：'+str(errors[0])[:160]))
  threading.Thread(target=worker,daemon=True).start()
 
-def reference_center():
- win=tk.Toplevel(root); win.title('CH-Reference 資源中心'); win.geometry('850x550')
- try: store=ReferenceStore()
- except Exception as e: messagebox.showerror('資源庫錯誤',str(e),parent=win); win.destroy(); return
+def reference_center(win=None):
+ if win is None: return workspace.open('參考與學習','本機資源')
+ store=ReferenceStore()
  category=tk.StringVar(value='人物')
  ttk.Combobox(win,textvariable=category,values=["人物","正面","背面","左側面","右側面","醫療","機電維修","餐飲","辦公","工業","教育","直播","網紅風格","古風","生活","動漫插畫","社群創作者"],state='readonly').pack(fill='x',padx=12,pady=6)
  tree=ttk.Treeview(win,columns=('category','name','size','review'),show='headings')
@@ -2392,69 +2501,64 @@ def reference_center():
   if errors: messagebox.showwarning('部分圖片未匯入','\n'.join(errors[:10]),parent=win)
  ttk.Button(win,text='匯入本機參考圖片',command=add).pack(pady=4)
  ttk.Button(win,text='開啟本機資源資料夾',command=lambda:os.startfile(str(store.root))).pack(pady=4)
- def show_online():
-  import io
-  sub=tk.Toplevel(win); sub.title('AI 線上參考與經驗記憶'); sub.geometry('900x620'); sub.minsize(620,440)
-  phase=ttk.Label(sub,text='',wraplength=820); phase.pack(fill='x',padx=10,pady=8)
-  split=ttk.Panedwindow(sub,orient='horizontal'); split.pack(fill='both',expand=True,padx=10)
-  listframe=ttk.Frame(split); details=ttk.Frame(split,padding=8); split.add(listframe,weight=2); split.add(details,weight=2)
-  listing=tk.Listbox(listframe,exportselection=False); scroll=ttk.Scrollbar(listframe,orient='vertical',command=listing.yview)
-  listing.configure(yscrollcommand=scroll.set); scroll.pack(side='right',fill='y'); listing.pack(side='left',fill='both',expand=True)
-  thumb=ttk.Label(details,text='選擇參考項目'); thumb.pack(pady=5)
-  description=tk.Text(details,wrap='word',height=8,state='disabled'); description.pack(fill='both',expand=True,pady=4)
-  items=[]; revision=[-1]
-  def selected():
-   sel=listing.curselection()
-   return items[sel[0]] if sel and sel[0]<len(items) else None
-  def display(*_):
-   item=selected(); thumb.configure(image='',text='沒有可顯示的縮圖'); thumb.image=None
-   lines=[]
-   if item:
-    lines=[item['title'],item['topic']+'｜'+item['license'],item['analysis_status']]
-    if item['media_type'] in ('知識','動作知識'): thumb.configure(text='已學習・無需重新讀取媒體')
-    if item.get('preview'):
-     try:
-      with Image.open(io.BytesIO(item['preview'])) as im:
-       im.thumbnail((290,250)); thumb.image=ImageTk.PhotoImage(im)
-      thumb.configure(image=thumb.image,text='')
-     except Exception: pass
-    a=item.get('analysis')
-    if a:
-     lines+=['通用造型特徵：'+(a['observations'] or '無法確認'),'限制：'+(a['limitations'] or '未說明'),'只供通用設計參考，並非原始人物外觀。']
-    elif item.get('motion_analysis'):
-     a=item['motion_analysis']; lines+=['影片影格數：'+str(a.get('frame_count','未知')),'可見動作：'+(a.get('observations') or '無法確認'),'限制：'+(a.get('limitations') or '未說明')]
-     if a.get('usable'): lines+=['此為通用動作特徵，非精確動作捕捉。']
-    elif item.get('analysis_error'): lines+=['原因：'+item['analysis_error']]
-    elif item['media_type']=='影片': lines+=['影片來源已知，尚未成功分析動作。']
-   description.configure(state='normal'); description.delete('1.0','end'); description.insert('1.0','\n\n'.join(lines)); description.configure(state='disabled')
-  listing.bind('<<ListboxSelect>>',display)
-  def refresh_online():
-   if not sub.winfo_exists(): return
-   if revision[0]!=online_state['revision']:
-    previous=selected(); key=previous['asset_url'] if previous else None
-    revision[0]=online_state['revision']; phase.configure(text=online_state['status'])
-    items[:]=online_references
-    listing.delete(0,'end')
-    for i,item in enumerate(items):
-     listing.insert('end',item['topic']+'｜'+item['media_type']+'｜'+item['analysis_status']+'｜'+item['title'])
-     if key==item['asset_url']: listing.selection_set(i); listing.see(i)
-    display()
-   sub.after(500,refresh_online)
-  def open_source():
-   item=selected()
-   if item and reference_https(item['source_url'],'commons.wikimedia.org'): webbrowser.open(item['source_url'])
-  actions=ttk.Frame(sub); actions.pack(pady=6)
-  ttk.Button(actions,text='查看原始來源',command=open_source).pack(side='left',padx=4)
-  ttk.Button(actions,text='清除本次參考',command=lambda:reset_online_references('已清除本次線上參考')).pack(side='left',padx=4)
-  ttk.Button(actions,text='關閉（ESC）',command=sub.destroy).pack(side='left',padx=4)
-  sub.bind('<Escape>',lambda e:(sub.destroy(),'break')[1])
-  refresh_online()
- ttk.Button(win,text='查看 AI 線上參考',command=show_online).pack(pady=4)
- ttk.Button(win,text='AI 經驗庫（查看／清除）',command=reference_memory_center).pack(pady=4)
- ttk.Label(win,text='本機匯入免審查；線上媒體不儲存，只保存通用文字知識與來源連結。').pack(pady=4)
- refresh()
-ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
-ttk.Button(left,text='AI 經驗庫',command=lambda:reference_memory_center()).pack(fill='x',pady=2)
+ ttk.Label(win,text='本機匯入免審查；線上媒體不儲存，只保存通用文字知識與來源連結。',wraplength=620).pack(pady=4)
+ win.on_show=refresh
+
+def online_reference_center(sub=None):
+ if sub is None: return workspace.open('參考與學習','線上參考')
+ import io
+ phase=ttk.Label(sub,text='',wraplength=820); phase.pack(fill='x',padx=10,pady=8)
+ split=ttk.Panedwindow(sub,orient='horizontal'); split.pack(fill='both',expand=True,padx=10)
+ listframe=ttk.Frame(split); details=ttk.Frame(split,padding=8); split.add(listframe,weight=2); split.add(details,weight=2)
+ listing=tk.Listbox(listframe,exportselection=False); scroll=ttk.Scrollbar(listframe,orient='vertical',command=listing.yview)
+ listing.configure(yscrollcommand=scroll.set); scroll.pack(side='right',fill='y'); listing.pack(side='left',fill='both',expand=True)
+ thumb=ttk.Label(details,text='選擇參考項目'); thumb.pack(pady=5)
+ description=tk.Text(details,wrap='word',height=8,state='disabled'); description.pack(fill='both',expand=True,pady=4)
+ items=[]; revision=[-1]
+ def selected():
+  sel=listing.curselection()
+  return items[sel[0]] if sel and sel[0]<len(items) else None
+ def display(*_):
+  item=selected(); thumb.configure(image='',text='沒有可顯示的縮圖'); thumb.image=None
+  lines=[]
+  if item:
+   lines=[item['title'],item['topic']+'｜'+item['license'],item['analysis_status']]
+   if item['media_type'] in ('知識','動作知識'): thumb.configure(text='已學習・無需重新讀取媒體')
+   if item.get('preview'):
+    try:
+     with Image.open(io.BytesIO(item['preview'])) as im:
+      im.thumbnail((290,250)); thumb.image=ImageTk.PhotoImage(im)
+     thumb.configure(image=thumb.image,text='')
+    except Exception: pass
+   a=item.get('analysis')
+   if a:
+    lines+=['通用造型特徵：'+(a['observations'] or '無法確認'),'限制：'+(a['limitations'] or '未說明'),'只供通用設計參考，並非原始人物外觀。']
+   elif item.get('motion_analysis'):
+    a=item['motion_analysis']; lines+=['影片影格數：'+str(a.get('frame_count','未知')),'可見動作：'+(a.get('observations') or '無法確認'),'限制：'+(a.get('limitations') or '未說明')]
+    if a.get('usable'): lines+=['此為通用動作特徵，非精確動作捕捉。']
+   elif item.get('analysis_error'): lines+=['原因：'+item['analysis_error']]
+   elif item['media_type']=='影片': lines+=['影片來源已知，尚未成功分析動作。']
+  description.configure(state='normal'); description.delete('1.0','end'); description.insert('1.0','\n\n'.join(lines)); description.configure(state='disabled')
+ listing.bind('<<ListboxSelect>>',display)
+ def refresh_online():
+  if not sub.winfo_exists(): return
+  if revision[0]!=online_state['revision']:
+   previous=selected(); key=previous['asset_url'] if previous else None
+   revision[0]=online_state['revision']; phase.configure(text=online_state['status'])
+   items[:]=online_references
+   listing.delete(0,'end')
+   for i,item in enumerate(items):
+    listing.insert('end',item['topic']+'｜'+item['media_type']+'｜'+item['analysis_status']+'｜'+item['title'])
+    if key==item['asset_url']: listing.selection_set(i); listing.see(i)
+   display()
+  sub.after(500,refresh_online)
+ def open_source():
+  item=selected()
+  if item and reference_https(item['source_url'],'commons.wikimedia.org'): webbrowser.open(item['source_url'])
+ actions=ttk.Frame(sub); actions.pack(pady=6)
+ ttk.Button(actions,text='查看原始來源',command=open_source).pack(side='left',padx=4)
+ ttk.Button(actions,text='清除本次參考',command=lambda:reset_online_references('已清除本次線上參考')).pack(side='left',padx=4)
+ refresh_online()
 
 # Public store-feature summaries are design knowledge, not analyzed images, animations, or licensed game assets.
 def design_reference_records(topic=None):
@@ -2473,9 +2577,8 @@ def design_reference_records(topic=None):
  return [dict(topic=t,title=name,source_url=url,observation=obs,design=design,observed_on='2026-12-17')
          for t,name,url,obs,design in records if topic is None or t==topic]
 
-def design_reference_center():
- win=tk.Toplevel(root); win.title('Steam 3D 遊戲｜設計參考經驗'); win.geometry('860x540'); win.minsize(540,380)
- win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+def design_reference_center(win=None):
+ if win is None: return workspace.open('參考與學習','設計參考')
  ttk.Label(win,text='通用設計參考，離線重用。非遊戲素材、非已分析影片，亦非訓練模型權重。',wraplength=790).pack(anchor='w',padx=12,pady=8)
  categories=list(dict.fromkeys(r['topic'] for r in design_reference_records()))
  category=tk.StringVar(value='全部')
@@ -2506,12 +2609,10 @@ def design_reference_center():
  tree.bind('<<TreeviewSelect>>',choose); combo.bind('<<ComboboxSelected>>',refresh)
  row=ttk.Frame(win); row.pack(pady=6)
  ttk.Button(row,text='開啟公開來源（需連網）',command=open_source).pack(side='left',padx=4)
- ttk.Button(row,text='關閉（ESC）',command=win.destroy).pack(side='left',padx=4)
  refresh()
 
-def reference_memory_center():
- win=tk.Toplevel(root); win.title('AI 經驗庫'); win.geometry('810x540')
- win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+def reference_memory_center(win=None):
+ if win is None: return workspace.open('參考與學習','AI 經驗')
  ttk.Label(win,text='相同款式優先使用已學習經驗；僅保存通用文字知識與來源連結，不保存網路媒體。',wraplength=760).pack(padx=10,pady=8)
  status_line=ttk.Label(win,text=''); status_line.pack(fill='x',padx=10)
  tree=ttk.Treeview(win,columns=('topic','query','kind'),show='headings',height=9)
@@ -2556,14 +2657,12 @@ def reference_memory_center():
  tree.bind('<<TreeviewSelect>>',display)
  buttons=ttk.Frame(win); buttons.pack(pady=5)
  ttk.Button(buttons,text='重新整理',command=refresh).pack(side='left',padx=4)
- ttk.Button(buttons,text='Steam 設計參考',command=design_reference_center).pack(side='left',padx=4)
  ttk.Button(buttons,text='忘記選定經驗',command=forget).pack(side='left',padx=4)
  ttk.Button(buttons,text='清除全部經驗',command=lambda:forget(True)).pack(side='left',padx=4)
- ttk.Button(buttons,text='關閉（ESC）',command=win.destroy).pack(side='left',padx=4)
- refresh()
+ win.on_show=refresh
 
-def body_quality():
- win=tk.Toplevel(root); win.title('CH-Body 網格品質檢查'); win.geometry('680x450')
+def body_quality(win=None):
+ if win is None: return workspace.open('人物編輯','網格品質')
  output=tk.Text(win,wrap='word'); output.pack(fill='both',expand=True,padx=10,pady=10)
  def inspect(p=None):
   if p is None: p=filedialog.askopenfilename(parent=win,filetypes=[('OBJ','*.obj')])
@@ -2580,14 +2679,13 @@ def body_quality():
   except Exception as e: messagebox.showerror('檢查失敗',str(e),parent=win)
  ttk.Button(win,text='檢查目前生成模型',command=lambda:inspect(mesh) if mesh else output.insert('end','尚未生成模型，請先使用照片創作。\n')).pack(pady=4)
  ttk.Button(win,text='選擇其他模型並檢查',command=inspect).pack(pady=4)
- ttk.Button(win,text='關閉（ESC）',command=win.destroy).pack(pady=4)
- win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
- if mesh: inspect(mesh)
- else: output.insert('end','尚未生成模型。請先使用照片或影片創作。\n')
-ttk.Button(left,text='CH-Body 網格品質檢查',command=body_quality).pack(fill='x',pady=2)
-def generation_center():
- win=tk.Toplevel(root); win.title('CH-Core 自主創作中心'); win.geometry('700x560')
- win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+ def refresh_current():
+  if mesh: inspect(mesh)
+  else:
+   output.delete('1.0','end'); output.insert('end','尚未生成模型。請先使用照片或影片創作。\n')
+ win.on_show=refresh_current
+def generation_center(win=None):
+ if win is None: return workspace.open('AI 工作台','人物創作')
  ttk.Label(win,text='AI 辨識後優先使用已學習經驗，新條件才搜尋公開參考').pack(pady=6)
  report=tk.Text(win,height=12,wrap='word'); report.pack(fill='both',expand=True,padx=16,pady=6)
  results=queue.Queue()
@@ -2602,7 +2700,7 @@ def generation_center():
     try:
      p=Path(msg[1]); im=Image.open(p); im.thumbnail((280,330))
      preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text='')
-     photo=p; appearance.clear(); reset_online_references()
+     photo=p; appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references()
      report.insert('end','已選擇清晰人臉影格，啟動人臉生成。\n'); run()
     except Exception as e: report.insert('end',str(e)+'\n')
    else: report.insert('end',msg+'\n')
@@ -2654,47 +2752,52 @@ def generation_center():
   threading.Thread(target=worker,daemon=True).start()
  def photo_create():
   if choose(): run()
- for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video),('管理參考照片',reference_center),('人體及動畫預覽',body_editor)]:
+ for label,fn in [('照片創作',photo_create),('影片創作（自動選擇人臉）',video)]:
   ttk.Button(win,text=label,command=fn).pack(fill='x',padx=16,pady=3)
  ttk.Label(win,text='文字生成、完整人體自動下載及多視角融合尚未啟用。').pack(pady=4)
- ttk.Button(win,text='關閉（ESC）',command=win.destroy).pack(pady=4)
  poll_local()
-ttk.Button(left,text='CH-Core 人物生成工作流程',command=generation_center).pack(fill='x',pady=2)
 
 
 
 tools={}
-ttk.Button(left,text='CH-Core AI 核心管理',command=core_center).pack(fill='x',pady=2)
-ttk.Button(left,text='AI 多媒體引擎管理中心',command=multimedia_center).pack(fill='x',pady=2)
 ai_backend=tk.StringVar(value='自動選擇')
 ai_endpoint=tk.StringVar(value='http://127.0.0.1:8081/v1')
 ai_model=tk.StringVar(value='')
-ttk.Label(left,text='自訂本機 API 位址').pack(fill='x')
-ttk.Entry(left,textvariable=ai_endpoint).pack(fill='x')
-ttk.Label(left,text='指定視覺模型 ID（選填）').pack(fill='x')
-ttk.Entry(left,textvariable=ai_model).pack(fill='x')
-ttk.Label(left,text='本機 AI 辨識服務').pack(fill='x')
-ttk.Combobox(left,textvariable=ai_backend,values=['自動選擇','LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',pady=2)
 auto_blender=tk.BooleanVar(value=True)
-ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
 auto_motion=tk.StringVar(value='不播放')
-ttk.Label(left,text='生成後動作（選填）').pack(fill='x')
-ttk.Combobox(left,textvariable=auto_motion,values=['不播放','站立','原地步行','前進步行','轉身'],state='readonly').pack(fill='x',pady=2)
+hair_style=tk.StringVar(value='依照片自動')
+def ai_settings(win=None):
+ if win is None: return workspace.open('AI 工作台','設定')
+ ttk.Label(win,text='本機 AI 辨識服務').pack(anchor='w',padx=10,pady=(8,2))
+ ttk.Combobox(win,textvariable=ai_backend,values=['自動選擇','LM Studio','Ollama','llama.cpp','LocalAI','自訂本機 API'],state='readonly').pack(fill='x',padx=10,pady=3)
+ ttk.Label(win,text='自訂本機 API 位址').pack(anchor='w',padx=10)
+ ttk.Entry(win,textvariable=ai_endpoint).pack(fill='x',padx=10,pady=3)
+ ttk.Label(win,text='指定視覺模型 ID（選填）').pack(anchor='w',padx=10)
+ ttk.Entry(win,textvariable=ai_model).pack(fill='x',padx=10,pady=3)
+ ttk.Checkbutton(win,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(anchor='w',padx=10,pady=4)
+ ttk.Label(win,text='生成後動作').pack(anchor='w',padx=10)
+ ttk.Combobox(win,textvariable=auto_motion,values=['不播放','站立','原地步行','前進步行','轉身'],state='readonly').pack(fill='x',padx=10,pady=3)
+ actions=ttk.LabelFrame(win,text='本機程式',padding=6); actions.pack(fill='x',padx=10,pady=8)
+ for i,(label,fn) in enumerate([('重新偵測程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]):
+  ttk.Button(actions,text=label,command=fn).grid(row=i//2,column=i%2,sticky='ew',padx=3,pady=3)
+ actions.columnconfigure(0,weight=1); actions.columnconfigure(1,weight=1)
 
-ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
-hair_style=tk.StringVar(value='短髮')
-ttk.Combobox(left,textvariable=hair_style,values=['短髮','長髮'],state='readonly').pack(fill='x',pady=2)
-ttk.Button(left,text='3D 髮型預覽',command=lambda:eye_preview(True,'short' if hair_style.get()=='短髮' else 'long')).pack(fill='x',pady=2)
-ttk.Button(bar,text="眉毛睫毛預覽",command=lambda:eye_preview(True)).pack(side="right",padx=5)
-ttk.Button(bar,text="獨立眼球預覽",command=eye_preview).pack(side="right",padx=5)
-ttk.Button(bar,text="GPU 立體預覽",command=gpu_preview).pack(side="right",padx=5)
-for label,fn in [('重新偵測本機程式',detect),('開啟 Blender',lambda:launch('Blender')),('開啟 Unity',lambda:launch('Unity')),('開啟混元 3D 網頁',lambda:webbrowser.open('http://127.0.0.1:8080')),('開啟 LM Studio API',lambda:webbrowser.open('http://127.0.0.1:1234/v1/models'))]: ttk.Button(left,text=label,command=fn).pack(fill='x',pady=2)
+for group,label,builder in [
+ ('人物編輯','外觀、體型與動畫',body_editor),('人物編輯','網格品質',body_quality),
+ ('AI 工作台','人物創作',generation_center),('AI 工作台','AI 服務',core_center),
+ ('AI 工作台','模型庫',model_center),('AI 工作台','任務與引擎',core_tasks),
+ ('AI 工作台','多媒體',multimedia_center),('AI 工作台','圖像生成',image_workflow),('AI 工作台','設定',ai_settings),
+ ('參考與學習','本機資源',reference_center),('參考與學習','線上參考',online_reference_center),
+ ('參考與學習','AI 經驗',reference_memory_center),('參考與學習','設計參考',design_reference_center),
+]: workspace.register(group,label,builder)
 from updater import show as show_update
 ttk.Button(bar,text="更新中心",command=lambda:show_update(root,base,lambda:busy)).pack(side="right",padx=5)
 def close_child_escape(event):
  try:
   win=event.widget.winfo_toplevel()
-  if win is root: return
+  if win is root:
+   if not workspace.is_home(): workspace.home(); return 'break'
+   return
   if not isinstance(win,tk.Toplevel): return
   handler=win.protocol('WM_DELETE_WINDOW')
   if handler: win.tk.call(handler)
