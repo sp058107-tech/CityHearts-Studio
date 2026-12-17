@@ -2,6 +2,7 @@
 import ast
 import queue
 import threading
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,6 +190,19 @@ class WorkspaceTests(unittest.TestCase):
             ns["events"].put(event); ns["poll"]()
             self.assertEqual([c[0] for c in calls],["mother"])
             self.assertFalse(ns["auto_preview_pending"])
+
+    def test_local_mica_and_updo_pass_to_mother(self):
+        ns,w,calls=namespace()
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp); (p/'mesh.obj').touch(); (p/'kpt68.npy').touch()
+            (p/'textured').mkdir(); (p/'textured'/'face.obj').touch(); (p/'textured'/'skin.png').touch()
+            ns.update(mesh=p/'mesh.obj',textured=p/'textured'/'face.obj')
+            ns["hair_style"].set("盤髮／髮髻")
+            ns["preview_selected_mother"]()
+            cfg=calls[-1][1][1]
+            self.assertEqual(cfg["hair_style"],"updo")
+            self.assertEqual(cfg["face_obj"],str(p/'mesh.obj'))
+            self.assertEqual(cfg["face_atlas"],str(p/'textured'/'skin.png'))
 
     def test_auto_disabled_and_missing_blender(self):
         for enabled,has_blender in [(False,True),(True,False)]:
