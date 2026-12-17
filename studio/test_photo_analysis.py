@@ -43,18 +43,18 @@ class PhotoAnalysisTests(unittest.TestCase):
             def open(self,request,timeout):
                 calls.append((request.full_url,json.loads(request.data)))
                 if len(calls)==2: raise ValueError("wardrobe unavailable")
-                answer=json.dumps({"hair_style":"updo","face_shape":"oval","eye_shape_size":"almond"})
+                answer=json.dumps({"hair_structure":"visible_bun"} if len(calls)==3 else {"hair_style":"updo","face_shape":"oval","eye_shape_size":"almond"})
                 return io.BytesIO(json.dumps({"choices":[{"message":{"content":answer}}]}).encode())
         report,warnings=NS["observe_photo"]("http://127.0.0.1:1234/v1","test","data:image/jpeg;base64,fixture",opener=Opener())
         self.assertEqual(report,{"hair_style":"updo","face_shape":"oval","eye_shape_size":"almond"})
-        self.assertEqual(len(warnings),1); self.assertEqual(len(calls),2)
+        self.assertEqual(len(warnings),1); self.assertEqual(len(calls),3)
         self.assertTrue(all(url=="http://127.0.0.1:1234/v1/chat/completions" for url,_ in calls))
         self.assertIn("髮髻",calls[0][1]["messages"][0]["content"][0]["text"])
         self.assertIn("古裝長袍",calls[1][1]["messages"][0]["content"][0]["text"])
         self.assertTrue(all(item["messages"][0]["content"][1]["image_url"]["url"]=="data:image/jpeg;base64,fixture" for _,item in calls))
         with self.assertRaises(ValueError):
             NS["observe_photo"]("https://external.example/v1","test","private",opener=Opener())
-        self.assertEqual(len(calls),2)
+        self.assertEqual(len(calls),3)
 
     def test_flat_report_no_extra_clear_list_needed(self):
         report=NS["parse_photo_analysis"]('{"hair_style":"updo","hair_color":"#25120B","hair_length":null}',"head")
@@ -66,7 +66,8 @@ class PhotoAnalysisTests(unittest.TestCase):
             {"hair_style":"updo"},
             {"hair_style":"updo","hair_color":"#221a12","skin_color":"#cfa984"},
             {"garment_type":"robe"},
-            {"scope":"upper_body","garment_type":"robe","top_color":"#9b6454","top_style":"long_sleeve","garment_pattern":"floral","bottom_style":"pants"}
+            {"scope":"upper_body","garment_type":"robe","top_color":"#9b6454","top_style":"long_sleeve","garment_pattern":"floral","bottom_style":"pants"},
+            {"hair_structure":"visible_bun"}
         ]
         class Opener:
             def open(self,request,timeout):
@@ -79,6 +80,36 @@ class PhotoAnalysisTests(unittest.TestCase):
         self.assertEqual(report["hair_color"],"#221a12")
         self.assertNotIn("bottom_style",report)
 
+    def test_two_distinct_photos_hair_structure_overrides_biased_first_pass(self):
+        calls=[]
+        class Opener:
+            def open(self,request,timeout):
+                payload=json.loads(request.data); message=payload['messages'][0]['content']
+                url=message[1]['image_url']['url']; prompt=message[0]['text']; calls.append(url)
+                if 'hair_structure' in prompt:
+                    value={'hair_structure':'visible_bun'} if url.endswith('one') else {'hair_structure':'loose_past_shoulders','hair_fringe':'straight','hair_color':'#33251f'}
+                elif 'garment_type' in prompt:
+                    value={'scope':'upper_body','garment_type':'robe','top_color':'#b67474','top_style':'long_sleeve'} if url.endswith('one') else {'scope':'upper_body','garment_type':'blouse','top_style':'sleeveless','top_color':'#e5d3bd'}
+                else: value={'hair_style':'updo','hair_length':'medium','face_shape':'oval','eye_shape_size':'almond'}
+                return io.BytesIO(json.dumps({'choices':[{'message':{'content':json.dumps(value)}}]}).encode())
+        report1,_=NS['observe_photo']('http://localhost/v1','test','data:one',opener=Opener())
+        report2,warnings=NS['observe_photo']('http://localhost/v1','test','data:two',opener=Opener())
+        self.assertEqual(calls,['data:one']*3+['data:two']*3)
+        self.assertEqual(NS['photo_preview_parameters'](report1)['hair_style'],'updo')
+        settings=NS['photo_preview_parameters'](report2)
+        self.assertEqual(settings['hair_style'],'long')
+        self.assertEqual(settings['hair_fringe'],'straight')
+        self.assertEqual(settings['top_style'],'sleeveless')
+        self.assertNotIn('garment_type',settings); self.assertNotIn('bottom_style',settings)
+        self.assertTrue(warnings)
+    def test_unverified_updo_not_auto_applied(self):
+        items=[{'hair_style':'updo','face_shape':'oval','eye_shape_size':'almond'},{'scope':'upper_body','garment_type':'blouse','top_style':'sleeveless'},{}]
+        class Opener:
+            def open(self,request,timeout):
+                return io.BytesIO(json.dumps({'choices':[{'message':{'content':json.dumps(items.pop(0))}}]}).encode())
+        report,_=NS['observe_photo']('http://localhost/v1','test','data:fixture',opener=Opener())
+        self.assertNotIn('hair_style',NS['photo_preview_parameters'](report))
+        self.assertEqual(report['_review']['hair_style'],'updo')
     def test_requests_focus_separate_fields(self):
         prompt=NS['photo_analysis_prompt']
         self.assertIn('updo',prompt('head')); self.assertNotIn('bottom_style',prompt('head'))
