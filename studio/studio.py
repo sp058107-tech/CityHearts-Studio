@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.10'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.11'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -196,6 +196,113 @@ def launch(name):
  if not p:
   f=filedialog.askopenfilename(title='選擇 '+name+' 執行檔',filetypes=[('EXE','*.exe')]); p=Path(f) if f else None
  if p: tools[name]=p; subprocess.Popen([str(p)])
+# One isolated Blender viewer per running Studio. Request files carry only Studio-generated scripts.
+BLENDER_PREVIEW_BRIDGE=r'''import bpy, sys, json, traceback
+from pathlib import Path
+directory=Path(sys.argv[sys.argv.index('--')+1]).resolve()
+last_request=None
+def response(token,status,detail=""):
+ tmp=directory/'response.tmp'
+ tmp.write_text(json.dumps({'id':token,'status':status,'detail':detail},ensure_ascii=False),encoding='utf-8')
+ tmp.replace(directory/'response.json')
+def run_request(job):
+ token=job['id']
+ name=job['script']
+ if not isinstance(name,str) or name!='job_'+str(token)+'.py' or Path(name).name!=name: raise ValueError('Invalid preview job')
+ script=directory/name
+ # Never replace a saved/opened project. A disposable generated scene can be replaced.
+ if bpy.data.filepath:
+  response(token,'protected','目前 Blender 已開啟或另存專案；為保護資料，請關閉該預覽後重試。')
+  return
+ window=next(iter(bpy.context.window_manager.windows),None)
+ area=next((a for a in window.screen.areas if a.type=='VIEW_3D'),None) if window else None
+ if window and area and window.screen.is_animation_playing:
+  with bpy.context.temp_override(window=window,area=area):
+   bpy.ops.screen.animation_cancel(restore_frame=False)
+ def generate():
+  if bpy.context.object and bpy.context.object.mode!='OBJECT':
+   bpy.ops.object.mode_set(mode='OBJECT')
+  # Include hidden rigs and meshes so stale models cannot accumulate.
+  for obj in list(bpy.data.objects): bpy.data.objects.remove(obj,do_unlink=True)
+  try: bpy.data.orphans_purge(do_recursive=True)
+  except Exception: pass
+  scene=bpy.context.scene
+  for key in list(scene.keys()):
+   if key.startswith('ch_'): del scene[key]
+  scene.frame_start=1; scene.frame_end=250; scene.frame_set(1)
+  argv=sys.argv
+  try:
+   sys.argv=[str(script),'--']+job['args']
+   exec(compile(script.read_text(encoding='utf-8'),str(script),'exec'),{'__name__':'__main__','__file__':str(script)})
+  finally: sys.argv=argv
+ if window and area:
+  region=next((r for r in area.regions if r.type=='WINDOW'),None)
+  with bpy.context.temp_override(window=window,area=area,region=region): generate()
+ else: generate()
+ response(token,'ok')
+def poll_preview():
+ global last_request
+ try:
+  p=directory/'request.json'
+  if p.is_file():
+   job=json.loads(p.read_text(encoding='utf-8')); token=job['id']
+   if token!=last_request:
+    last_request=token
+    try: run_request(job)
+    except Exception:
+     response(token,'error',traceback.format_exc()[-1800:])
+ except Exception: traceback.print_exc()
+ return .35
+bpy.app.timers.register(poll_preview,first_interval=.05,persistent=True)
+'''
+
+class PreviewSession:
+ def __init__(self):
+  self.process=None; self.directory=None; self.request_id=0
+ def submit(self,exe,script,args):
+  import tempfile
+  if self.process is None or self.process.poll() is not None:
+   self.directory=Path(tempfile.mkdtemp(prefix='CityHeartsPreview_'))
+   (self.directory/'bridge.py').write_text(BLENDER_PREVIEW_BRIDGE,encoding='utf-8')
+   self.request_id=0
+   self.process=subprocess.Popen([str(exe),'--factory-startup','--python',str(self.directory/'bridge.py'),'--',str(self.directory)])
+  self.request_id+=1
+  token=self.request_id; name='job_'+str(token)+'.py'
+  shutil.copyfile(script,self.directory/name)
+  tmp=self.directory/'request.tmp'
+  tmp.write_text(json.dumps({'id':token,'script':name,'args':[str(v) for v in args]},ensure_ascii=False),encoding='utf-8')
+  tmp.replace(self.directory/'request.json')
+  return token
+ def result(self,token):
+  if token!=self.request_id: return {'id':token,'status':'superseded'}
+  if self.process is None or self.process.poll() is not None: return {'id':token,'status':'closed'}
+  p=self.directory/'response.json'
+  if p.is_file():
+   try:
+    data=json.loads(p.read_text(encoding='utf-8'))
+    if data.get('id')==token: return data
+   except (OSError,ValueError): pass
+  return None
+
+preview_session=PreviewSession()
+def managed_blender_preview(exe,script,args):
+ try: token=preview_session.submit(exe,script,args)
+ except Exception as e:
+  messagebox.showerror('Blender 預覽失敗',str(e)); return
+ say('單一 Blender 預覽：更新此工作室的預覽場景；需要保留請先另存。')
+ started=time.monotonic()
+ def wait_result():
+  data=preview_session.result(token)
+  if data is None:
+   if time.monotonic()-started<120: root.after(450,wait_result)
+   else: say('Blender 預覽仍在處理，請查看既有 Blender 視窗。')
+   return
+  state=data.get('status')
+  if state=='ok': say('Blender 預覽已更新（重用同一視窗）')
+  elif state in ('protected','error'): say('Blender 預覽：'+data.get('detail',''))
+  elif state=='closed': say('Blender 預覽已關閉；下次預覽會重新啟動。')
+ root.after(450,wait_result)
+
 def eye_preview(brows=False, hairstyle=None,preserve_texture=False,full_body=False):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
@@ -230,14 +337,98 @@ lo=Vector(tuple(min(v[i] for v in pts) for i in range(3)))
 hi=Vector(tuple(max(v[i] for v in pts) for i in range(3)))
 mid=(lo+hi)/2
 w=hi.x-lo.x; h=hi.z-lo.z
-def mat(name,color):
- m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); return m
+def mat(name,color,kind='plain',linear_color=False):
+ # Original procedural PBR materials; no external texture packs or downloaded assets.
+ m=bpy.data.materials.new(name); m.diffuse_color=(*color,1)
+ m.use_nodes=True; nodes=m.node_tree.nodes; links=m.node_tree.links
+ bs=next(n for n in nodes if n.type=='BSDF_PRINCIPLED')
+ def put(key,value):
+  if key in bs.inputs: bs.inputs[key].default_value=value
+ def linear(c): return c/12.92 if c<=.04045 else ((c+.055)/1.055)**2.4
+ c=tuple(color) if linear_color else tuple(linear(v) for v in color)
+ put('Base Color',(*c,1))
+ rough={'skin':.47,'cotton':.78,'denim':.84,'shoe':.57,'rubber':.81,'hair':.43,'plain':.48}.get(kind,.5)
+ put('Roughness',rough); m.roughness=rough
+ if kind=='skin':
+  put('Subsurface Weight',.085); put('Subsurface Radius',(1.,.43,.25)); put('Subsurface Scale',.012)
+ if kind=='hair':
+  put('Anisotropic IOR Level',.45)
+ if kind in ('cotton','denim'): put('Sheen Weight',.24)
+ if kind!='plain':
+  scale,depth,strength={'skin':(1050,.00022,.22),'cotton':(520,.00055,.33),'denim':(380,.00075,.38),'shoe':(310,.00035,.26),'rubber':(280,.0004,.3),'hair':(170,.00032,.25)}[kind]
+  noise=nodes.new('ShaderNodeTexNoise'); noise.name='CH procedural microtexture'; noise.inputs['Scale'].default_value=scale; noise.inputs['Detail'].default_value=2.
+  coord=nodes.new('ShaderNodeTexCoord'); links.new(coord.outputs['Object'],noise.inputs['Vector'])
+  # Generated object coordinates are stable under motion; original body objects use meter-scale geometry.
+  bump=nodes.new('ShaderNodeBump'); bump.inputs['Strength'].default_value=strength; bump.inputs['Distance'].default_value=depth
+  links.new(noise.outputs['Fac'],bump.inputs['Height']); links.new(bump.outputs['Normal'],bs.inputs['Normal'])
+  ramp=nodes.new('ShaderNodeValToRGB'); ramp.color_ramp.elements[0].position=.20; ramp.color_ramp.elements[1].position=.80
+  ramp.color_ramp.elements[0].color=(*tuple(v*.91 for v in c),1)
+  ramp.color_ramp.elements[1].color=(*tuple(min(1.,v*1.07) for v in c),1)
+  links.new(noise.outputs['Fac'],ramp.inputs['Fac']); links.new(ramp.outputs['Color'],bs.inputs['Base Color'])
+ m['ch_material_kind']=kind
+ return m
 white=mat('Sclera',(.9,.9,.85)); iris=mat('Iris',rgb(params['iris_color'][1:]) if params.get('iris_color') else (.19,.09,.035)); pupil=mat('Pupil',(.015,.015,.015))
 surface_verts=[]; surface_faces=[]
 for o in objs:
  offset=len(surface_verts); surface_verts.extend(o.matrix_world @ v.co for v in o.data.vertices)
  surface_faces.extend(tuple(offset+i for i in poly.vertices) for poly in o.data.polygons)
 bvh=BVHTree.FromPolygons(surface_verts,surface_faces)
+# Find actual closed edge-boundary loops. Do not invent facial landmarks on unsuitable geometry.
+def boundary_loops(vertices,faces):
+ from collections import Counter,defaultdict
+ counts=Counter(tuple(sorted((a,b))) for face in faces for a,b in zip(face,face[1:]+face[:1]))
+ adjacency=defaultdict(list)
+ for (a,b),count in counts.items():
+  if count==1: adjacency[a].append(b); adjacency[b].append(a)
+ seen=set(); loops=[]
+ for start in adjacency:
+  if start in seen: continue
+  component=[]; stack=[start]
+  while stack:
+   a=stack.pop()
+   if a in seen: continue
+   seen.add(a); component.append(a); stack.extend(b for b in adjacency[a] if b not in seen)
+  if len(component)<8 or any(len(adjacency[a])!=2 for a in component): continue
+  order=[start]; visited={start}; prev=None; cur=start
+  while True:
+   nxt=next(b for b in adjacency[cur] if b!=prev)
+   if nxt in visited: break
+   order.append(nxt); visited.add(nxt); prev,cur=cur,nxt
+  if len(order)==len(component): loops.append([vertices[i].copy() for i in order])
+ return loops
+openings=boundary_loops(surface_verts,surface_faces) if '--full-body' in sys.argv or params.get('expression_preview')=='smile' else []
+if params.get('expression_preview')=='smile':
+ import math
+ candidates=[]
+ for loop in openings:
+  z0=(min(v.z for v in loop)-lo.z)/max(h,1e-8); z1=(max(v.z for v in loop)-lo.z)/max(h,1e-8)
+  x0=min(v.x for v in loop); x1=max(v.x for v in loop)
+  center=sum(loop,Vector((0,0,0)))/len(loop)
+  if .28<z0<.60 and z1<.68 and z1-z0<.17 and .12*w<x1-x0<.42*w and abs(center.x-mid.x)<.09*w and center.y<mid.y-.16*w:
+   candidates.append(loop)
+ if candidates:
+  mouth=max(candidates,key=lambda a:max(v.x for v in a)-min(v.x for v in a))
+  corners=(min(mouth,key=lambda v:v.x),max(mouth,key=lambda v:v.x))
+  try: strength=float(params.get('expression_strength',.65))
+  except (TypeError,ValueError): strength=.65
+  strength=max(0.,min(1.,strength)) if math.isfinite(strength) else .65
+  for o in objs:
+   if o.data.shape_keys: continue
+   inverse=o.matrix_world.inverted(); changes=[]
+   for v in o.data.vertices:
+    q=o.matrix_world @ v.co; dx=dz=0.
+    for sign,c in zip((-1,1),corners):
+     d2=((q.x-c.x)/(w*.17))**2+((q.y-c.y)/(w*.18))**2+((q.z-c.z)/(h*.12))**2
+     weight=max(0.,1-d2)**2
+     dx+=sign*w*.013*weight; dz+=h*.024*weight
+    if abs(dx)+abs(dz)>1e-8: changes.append((v.index,inverse @ (q+Vector((dx,0,dz)))))
+   if changes:
+    basis=o.shape_key_add(name='Basis',from_mix=False)
+    smile=o.shape_key_add(name='CH Gentle Smile',from_mix=False)
+    for idx,co in changes: smile.data[idx].co=co
+    smile.value=strength; o['ch_expression']='mouth_boundary_estimate'
+  bpy.context.scene['ch_expression_status']='mouth_boundary_estimate' if any(o.get('ch_expression') for o in objs) else 'not_applied'
+ else: bpy.context.scene['ch_expression_status']='no_suitable_mouth_boundary'
 for side in (() if '--full-body' in sys.argv or style else (-1,1)):
  name='L' if side<0 else 'R'
  r=w*.075*params.get('eye_size',1)
@@ -276,7 +467,7 @@ if skin_rgb and not any(m and m.use_nodes and any(n.type=='TEX_IMAGE' for n in m
 if style:
  import math
  hc=rgb(hair_rgb) if hair_rgb else (.055,.035,.025)
- hm=mat('Hair',tuple(c*.45 for c in hc))
+ hm=mat('Hair',tuple(c*.78 for c in hc),'hair')
  # Continuous scalp shell with a raised front hairline and longer sides/back.
  verts=[]; faces=[]; rings=32; segments=96
  for j in range(rings+1):
@@ -354,9 +545,19 @@ if '--full-body' in sys.argv:
      except (RuntimeError,IndexError): continue
      if len(c)==3 and c[0]>=c[1]*.90 and c[0]>=c[2]*1.02 and .16<sum(c)/3<.93: samples.append(c)
   if len(samples)>=8: skin_color=tuple(median(c[i] for c in samples) for i in range(3))
- skin=mat('Body skin estimate',skin_color)
- top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38))
- bottom=mat('Bottom fabric',rgb(params['bottom_color'][1:]) if params.get('bottom_color') else (.15,.17,.2))
+ skin=mat('Body skin estimate',skin_color,'skin',linear_color=not params.get('skin_color') and len(samples)>=8)
+ top=mat('Top fabric',rgb(params['top_color'][1:]) if params.get('top_color') else (.35,.35,.38),'cotton')
+ bottom=mat('Bottom fabric',rgb(params['bottom_color'][1:]) if params.get('bottom_color') else (.15,.17,.2),'denim')
+ shoe=mat('Shoe upper',rgb(params['shoe_color'][1:]) if params.get('shoe_color') else (.12,.13,.15),'shoe')
+ sole=mat('Shoe rubber sole',(.065,.067,.07),'rubber')
+ top_kind=params.get('top_style') or 'short_sleeve'
+ bottom_kind=params.get('bottom_style') or 'pants'
+ # Match a truly untextured head only when enabled, never overwrite UV texture or vertex-color materials.
+ if params.get('match_untextured_skin',True):
+  for o in objs:
+   textured=any(m and m.use_nodes and any(n.type=='TEX_IMAGE' and n.image for n in m.node_tree.nodes) for m in o.data.materials)
+   if not textured and not len(o.data.color_attributes) and (not o.data.materials or all(not m or m.name.lower().startswith(('material','default')) for m in o.data.materials)):
+    o.data.materials.clear(); o.data.materials.append(skin); o['ch_untextured_skin_match']=True
  def ell(name,x,y,z,sx,sy,sz,material):
   bpy.ops.mesh.primitive_uv_sphere_add(segments=24,ring_count=12,location=(mid.x+x*w,mid.y+y*w,lo.z+z*h))
   o=bpy.context.object; o.name=name; o.scale=(sx*w,sy*w,sz*h); o.data.materials.append(material)
@@ -373,28 +574,67 @@ if '--full-body' in sys.argv:
  leg_ratio=max(.40,min(.55,leg_ratio))
  leg_scale=(leg_ratio/(1-leg_ratio))*(3.34/2.96)
  def lower_z(z): return -2.34+(z+2.34)*leg_scale
- # Continuous clothed body prototype, with overlapping anatomical sections.
- def rings_mesh(name,sections,material):
+ # Densify profile rings with shape-preserving cubic interpolation, eliminating hard horizontal bands.
+ def densify_sections(sections,steps=4):
+  def slope(a,b):
+   if a*b<=0: return 0.
+   return 2*a*b/(a+b)
+  out=[]
+  for i,(a,b) in enumerate(zip(sections,sections[1:])):
+   for k in range(steps):
+    t=k/steps; row=[a[0]+(b[0]-a[0])*t]
+    for j in range(1,5):
+     d=(b[j]-a[j])/(b[0]-a[0])
+     m0=slope((a[j]-sections[i-1][j])/(a[0]-sections[i-1][0]),d) if i else d
+     m1=slope(d,(sections[i+2][j]-b[j])/(sections[i+2][0]-b[0])) if i+2<len(sections) else d
+     dz=b[0]-a[0]
+     v=(2*t**3-3*t*t+1)*a[j]+(t**3-2*t*t+t)*m0*dz+(-2*t**3+3*t*t)*b[j]+(t**3-t*t)*m1*dz
+     row.append(max(min(a[j],b[j]),min(max(a[j],b[j]),v)))
+    out.append(tuple(row))
+  out.append(sections[-1]); return out
+ ring_steps=4
+ def rings_mesh(name,sections,material,terminal=None):
   import math
+  original=sections; sections=densify_sections(sections,ring_steps)
   vs=[]; fs=[]; n=64
   for z,x,y,rx,ry in sections:
-   if name in ('Pelvis','Leg','Shoe') and z<-2.34: z=lower_z(z)
+   if name in ('Pelvis','Leg','Shoe','Skirt') and z<-2.34: z=lower_z(z)
    for i in range(n):
-    a=2*math.pi*i/n; vs.append((mid.x+(x+rx*math.cos(a))*w,mid.y+(y+ry*math.sin(a))*w,lo.z+z*h))
-  for j in range(len(sections)-1):
+    a=2*math.pi*i/n
+    # Mild rounded front silhouette rather than a purely cylindrical torso.
+    profile=.036*math.exp(-((z+1.12)/.36)**2)*max(0.,-math.sin(a))**2 if name=='Unified torso and neck' else 0.
+    vs.append((mid.x+(x+rx*math.cos(a))*w,mid.y+(y+ry*math.sin(a)-profile)*w,lo.z+z*h))
+  if terminal:
+   assert len(terminal)==n
+   last=[Vector(v) for v in vs[-n:]]
+   for t in (.25,.50,.75,1.):
+    vs.extend(tuple(a.lerp(b,t)) for a,b in zip(last,terminal))
+  ring_count=len(vs)//n
+  for j in range(ring_count-1):
    for i in range(n): fs.append((j*n+i,j*n+(i+1)%n,(j+1)*n+(i+1)%n,(j+1)*n+i))
-  fs.extend([tuple(reversed(range(n))),tuple(range((len(sections)-1)*n,len(sections)*n))])
+  fs.extend([tuple(reversed(range(n))),tuple(range((ring_count-1)*n,ring_count*n))])
   me=bpy.data.meshes.new(name); me.from_pydata(vs,[],fs); me.update()
   ob=bpy.data.objects.new(name,me); bpy.context.collection.objects.link(ob); me.materials.append(material)
   for poly in me.polygons: poly.use_smooth=True
-  part={'Neck transition':'neck','Torso':'torso','Pelvis':'pelvis'}.get(name)
+  part={'Unified torso and neck':'torso_neck','Pelvis':'pelvis','Skirt':'skirt'}.get(name)
   if name in ('Sleeve and arm','Leg','Shoe'):
-   part={'Sleeve and arm':'arm','Leg':'leg','Shoe':'foot'}[name]+'.'+('L' if sections[0][1]>=0 else 'R')
+   part={'Sleeve and arm':'arm','Leg':'leg','Shoe':'foot'}[name]+'.'+('L' if original[0][1]>=0 else 'R')
   if part: ob['ch_part']=part
+  ob['ch_ring_count']=ring_count
   return ob
  chest=float(params.get('chest_cm',34))/34; waist=float(params.get('waist_cm',28))/28
  shoulder=float(params.get('shoulder_cm',40))/40; hip=float(params.get('hip_cm',36))/36
  arm=float(params.get('arm_ratio',1))
+ # Detect whether the original head already includes the neck. Do not create a second tube in this case.
+ opening=None
+ if params.get('fit_neck_opening',True):
+  for vs in openings:
+   if min(v.z for v in vs)>lo.z+.04*h or max(v.z for v in vs)>lo.z+.23*h: continue
+   if max(v.x for v in vs)-min(v.x for v in vs)<w*.55: continue
+   if opening is None or len(vs)>len(opening): opening=vs
+ fitted=bool(opening)
+ shoulder_lift=.17 if fitted else 0.
+ neck_base=-.15 if fitted else -.32
  # Built-in skeleton is anchored to the actual section geometry, before height normalization.
  def pt(x,y,z): return Vector((mid.x+x*w,mid.y+y*w,lo.z+z*h))
  def bp(name,a,b,parent=None):
@@ -403,71 +643,60 @@ if '--full-body' in sys.argv:
   builtin_points[name]=(pt(*a),pt(*b),parent)
  bp('pelvis',(0,0,-2.34),(0,0,-1.90))
  bp('spine',(0,0,-1.90),(0,0,-1.20),'pelvis')
- bp('chest',(0,0,-1.20),(0,0,-.32),'spine')
- bp('neck',(0,0,-.32),(nx,ny,.04),'chest')
+ bp('chest',(0,0,-1.20),(0,0,neck_base),'spine')
+ bp('neck',(0,0,neck_base),(nx,ny,.04),'chest')
  bp('head',(nx,ny,.04),(0,0,.92),'neck')
  for label,sign in [('L',1),('R',-1)]:
   x=sign*.85*shoulder; leg_x=sign*.43*hip
-  bp('clavicle.'+label,(0,0,-.32),(x*.83,0,-.40),'chest')
-  bp('upper_arm.'+label,(x*.83,0,-.40),(x,0,-1.40),'clavicle.'+label)
-  bp('forearm.'+label,(x,0,-1.40),(x,0,-2.48),'upper_arm.'+label)
-  bp('hand.'+label,(x,0,-2.48),(x,0,-2.94),'forearm.'+label)
+  elbow_x=x+sign*.13; wrist_x=x+sign*.25
+  bp('clavicle.'+label,(0,0,neck_base),(x*.83,0,-.40+shoulder_lift),'chest')
+  bp('upper_arm.'+label,(x*.83,0,-.40+shoulder_lift),(elbow_x,0,-1.40),'clavicle.'+label)
+  bp('forearm.'+label,(elbow_x,0,-1.40),(wrist_x,0,-2.48),'upper_arm.'+label)
+  bp('hand.'+label,(wrist_x,0,-2.48),(wrist_x,0,-2.94),'forearm.'+label)
   bp('thigh.'+label,(leg_x,0,-2.30),(leg_x,0,-3.85),'pelvis')
   bp('shin.'+label,(leg_x,0,-3.85),(leg_x,0,-5.04),'thigh.'+label)
   bp('foot.'+label,(leg_x,0,-5.04),(leg_x,-.38,-5.21),'shin.'+label)
- # Some reconstructed heads already include a flared, open neck stump. Fit an actual collar to its boundary rather than exposing a second neck tube.
- from collections import Counter,defaultdict
- edge_counts=Counter(tuple(sorted((a,b))) for face in surface_faces for a,b in zip(face,face[1:]+face[:1]))
- adjacency=defaultdict(list)
- for (a,b),count in edge_counts.items():
-  if count==1: adjacency[a].append(b); adjacency[b].append(a)
- visited=set(); opening=None
- for start in adjacency:
-  if start in visited: continue
-  component=[]; stack=[start]
-  while stack:
-   a=stack.pop()
-   if a in visited: continue
-   visited.add(a); component.append(a); stack.extend(b for b in adjacency[a] if b not in visited)
-  if len(component)<8 or any(len(adjacency[a])!=2 for a in component): continue
-  vs=[surface_verts[a] for a in component]
-  if min(v.z for v in vs)>lo.z+.04*h or max(v.z for v in vs)>lo.z+.23*h: continue
-  if max(v.x for v in vs)-min(v.x for v in vs)<w*.55: continue
-  if opening is not None and len(component)<=len(opening): continue
-  # Follow the single edge loop, preserving its non-planar contour.
-  order=[start]; prev=None; cur=start
-  while True:
-   nxt=next(b for b in adjacency[cur] if b!=prev)
-   if nxt==start: break
-   if nxt in order: break
-   order.append(nxt); prev,cur=cur,nxt
-  if len(order)==len(component): opening=[surface_verts[i].copy() for i in order]
- if opening and params.get('fit_neck_opening',True):
-  n=len(opening); center=sum(opening,Vector((0,0,0)))/n
-  area=sum((a.x-center.x)*(b.y-center.y)-(a.y-center.y)*(b.x-center.x) for a,b in zip(opening,opening[1:]+opening[:1]))
-  if area<0: opening.reverse()
-  vs=[]; fs=[]
-  for level in range(3):
-   for v in opening:
-    phi=math.atan2(v.y-center.y,v.x-center.x)
-    base=Vector((mid.x+nx*.25*w+.31*w*math.cos(phi),mid.y+ny*.25*w+.28*w*math.sin(phi),lo.z-.26*h))
-    # Top lip overlaps the original open edge slightly without modifying it.
-    tip=center+(v-center)*1.018+Vector((0,0,.018*h))
-    point=base if level==0 else (base.lerp(tip,.66) if level==1 else tip)
-    vs.append(tuple(point))
-  for j in range(2):
-   for i in range(n): fs.append((j*n+i,j*n+(i+1)%n,(j+1)*n+(i+1)%n,(j+1)*n+i))
-  fs.extend([tuple(reversed(range(n))),tuple(range(2*n,3*n))])
-  me=bpy.data.meshes.new('Fitted neck opening collar'); me.from_pydata(vs,[],fs); me.update()
-  ob=bpy.data.objects.new('Fitted neck opening collar',me); bpy.context.collection.objects.link(ob); me.materials.append(top); ob['ch_part']='neck'; ob['ch_neck_opening_fit']=True
-  for poly in me.polygons: poly.use_smooth=True
+ # Single connected torso-to-neck surface; original head vertices and UVs remain untouched.
+ torso_sections=[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.20,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46)]
+ if fitted:
+  torso_sections.extend([(-.52,0,0,.90*shoulder,.36),(-.31,0,0,.89*shoulder,.34),(-.21,0,0,.74*shoulder,.33),(-.105,nx*.25,ny*.25,.53*shoulder,.31)])
+  center=sum(opening,Vector((0,0,0)))/len(opening)
+  angles=sorted(((math.atan2(v.y-center.y,v.x-center.x)%(2*math.pi),v) for v in opening),key=lambda q:q[0])
+  angles=[(angles[-1][0]-2*math.pi,angles[-1][1])]+angles+[(angles[0][0]+2*math.pi,angles[0][1])]
+  terminal=[]
+  for i in range(64):
+   a=2*math.pi*i/64
+   for (a0,v0),(a1,v1) in zip(angles,angles[1:]):
+    if a0<=a<=a1:
+     q=v0.lerp(v1,(a-a0)/max(a1-a0,1e-8))
+     terminal.append(center+(q-center)*1.009+Vector((0,0,.006*h))); break
+  torso=rings_mesh('Unified torso and neck',torso_sections,top,terminal=terminal)
+  torso['ch_neck_opening_fit']=True
  else:
-  rings_mesh('Neck transition',[(-.30,0,0,.32,.29),(-.17,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.14,nx,ny,nrx*.93,nry*.93)],skin)
- rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.52,0,0,.90*shoulder,.36),(-.40,0,0,.87*shoulder,.32),(-.29,0,0,.62*shoulder,.29),(-.20,nx*.25,ny*.25,.30,.27)],top)
+  torso_sections.extend([(-.52,0,0,.90*shoulder,.36),(-.40,0,0,.87*shoulder,.32),(-.29,0,0,.62*shoulder,.29),(-.20,nx*.25,ny*.25,.30,.27),(-.16,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.12,nx,ny,nrx*.93,nry*.93)])
+  torso=rings_mesh('Unified torso and neck',torso_sections,top)
+  torso.data.materials.append(skin)
+  for poly in torso.data.polygons:
+   if 8*ring_steps*64<=poly.index<(torso['ch_ring_count']-1)*64 or poly.index==len(torso.data.polygons)-1: poly.material_index=1
+ torso['ch_unified_neck']=True
+ torso['ch_head_seam_start']=len(torso.data.vertices)-64
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
   x=side*.85*shoulder
-  rings_mesh('Sleeve and arm',[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.05,x,0,.25*arm,.25*arm),(-.66,x*.94,0,.26*arm,.25*arm),(-.47,x*.86,0,.23*arm,.23*arm),(-.37,x*.78,0,.14*arm,.16*arm)],top if params.get('top_style')=='long_sleeve' else skin)
+  arm_sections=[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.18,x,0,.235*arm,.235*arm),(-1.14,x,0,.237*arm,.237*arm),(-1.05,x,0,.25*arm,.25*arm),(-.66,x*.94,0,.26*arm,.25*arm),(-.47,x*.86,0,.23*arm,.23*arm),(-.37,x*.78,0,.14*arm,.16*arm)]
+  # Raise the upper sleeve with the real-neck shoulders rather than leaving a detached shoulder.
+  arm_sections=[(z+shoulder_lift*max(0.,min(1.,(z+1.05)/.68)),x0+side*.25*max(0.,min(1.,(-z-.37)/2.11)),y,r1,r2) for z,x0,y,r1,r2 in arm_sections]
+  if top_kind=='long_sleeve':
+   arm_sections=[(z,x0,y,r1+.022,r2+.022) for z,x0,y,r1,r2 in arm_sections]
+  elif top_kind=='short_sleeve':
+   arm_sections=[(z,x0,y,r1+(.027 if j>=5 else 0),r2+(.027 if j>=5 else 0)) for j,(z,x0,y,r1,r2) in enumerate(arm_sections)]
+  sleeve=rings_mesh('Sleeve and arm',arm_sections,top if top_kind=='long_sleeve' else skin)
+  sleeve['ch_sleeve_style']=top_kind
+  if top_kind=='short_sleeve':
+   sleeve.data.materials.append(top)
+   for poly in sleeve.data.polygons:
+    if 5*ring_steps*64<=poly.index<(sleeve['ch_ring_count']-1)*64 or poly.index==len(sleeve.data.polygons)-1: poly.material_index=1
+  x+=side*.25
   ell('Palm',x,0,-2.59,.15,.105,.19,skin)
   for finger in range(4):
    fx=x+(finger-1.5)*.065
@@ -475,10 +704,20 @@ if '--full-body' in sys.argv:
    ell('Finger',fx,-.015,-2.73-length*.35,.037,.045,length,skin)
   ell('Thumb',x-side*.15,-.035,-2.61,.055,.065,.13,skin)
   x=side*.43*hip
-  rings_mesh('Leg',[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)],bottom)
-  rings_mesh('Shoe',[(-5.30,x,-.17,.19,.34),(-5.25,x,-.20,.23,.43),(-5.14,x,-.18,.23,.42),(-5.04,x,-.09,.19,.28),(-4.99,x,0,.16,.19)],bottom)
+  leg_sections=[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.30,x,0,.31,.31),(-3.26,x,0,.32,.32),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)]
+  if bottom_kind=='shorts': leg_sections=[(z,x0,y,r1+(.025 if j>=6 else 0),r2+(.025 if j>=6 else 0)) for j,(z,x0,y,r1,r2) in enumerate(leg_sections)]
+  leg=rings_mesh('Leg',leg_sections,bottom if bottom_kind=='pants' else skin)
+  leg['ch_bottom_style']=bottom_kind
+  if bottom_kind=='shorts':
+   leg.data.materials.append(bottom)
+   for poly in leg.data.polygons:
+    if 6*ring_steps*64<=poly.index<(leg['ch_ring_count']-1)*64 or poly.index==len(leg.data.polygons)-1: poly.material_index=1
+  foot=rings_mesh('Shoe',[(-5.30,x,-.17,.19,.34),(-5.265,x,-.20,.24,.44),(-5.23,x,-.20,.23,.43),(-5.14,x,-.18,.23,.42),(-5.04,x,-.09,.19,.28),(-4.99,x,0,.16,.19)],shoe)
+  foot.data.materials.append(sole)
+  for poly in foot.data.polygons:
+   if poly.index<2*ring_steps*64 or poly.index==len(foot.data.polygons)-2: poly.material_index=1
  # Fuse the trousers only (not the face or shoes), so pelvis and legs move as one garment.
- if params.get('rig_preview') and params.get('bottom_style','pants')=='pants' and params.get('top_style')!='robe':
+ if params.get('rig_preview') and bottom_kind=='pants' and top_kind!='robe':
   pieces=[o for o in bpy.context.scene.objects if o.get('ch_part') in ('pelvis','leg.L','leg.R')]
   if len(pieces)==3:
    bpy.ops.object.select_all(action='DESELECT')
@@ -490,7 +729,7 @@ if '--full-body' in sys.argv:
    for poly in trousers.data.polygons: poly.use_smooth=True
  # Fuse touching parts of the same material without destroying the face UV.
  for material in (() if params.get('rig_preview') else (skin,top,bottom)):
-  parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and o.data.materials and o.data.materials[0]==material]
+  parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and not o.get('ch_unified_neck') and len(o.data.materials)==1 and o.data.materials[0]==material]
   if not parts: continue
   bpy.ops.object.select_all(action='DESELECT')
   for o in parts: o.select_set(True)
@@ -500,9 +739,13 @@ if '--full-body' in sys.argv:
   mod=o.modifiers.new('Continuous surface','REMESH'); mod.mode='VOXEL'; mod.voxel_size=.0025; bpy.ops.object.modifier_apply(modifier=mod.name)
   mod=o.modifiers.new('Surface smoothing','SMOOTH'); mod.factor=.55; mod.iterations=6; bpy.ops.object.modifier_apply(modifier=mod.name)
   for poly in o.data.polygons: poly.use_smooth=True
- if params.get('bottom_style')=='skirt' or params.get('top_style')=='robe':
-  bpy.ops.mesh.primitive_cone_add(vertices=48,radius1=w*1.15,radius2=w*.76,depth=h*1.1,location=(mid.x,mid.y,lo.z-h*2.65))
-  bpy.context.object.name='Skirt prototype'; bpy.context.object.data.materials.append(bottom); bpy.context.object['ch_part']='pelvis'
+ if bottom_kind=='skirt' or top_kind=='robe':
+  dress=rings_mesh('Skirt',[(-3.40,0,0,1.03*hip,.68),(-3.35,0,0,1.03*hip,.67),(-2.95,0,0,.93*hip,.55),(-2.45,0,0,.84*hip,.48),(-2.05,0,0,.74*hip,.42)],bottom)
+  # Remove the lower cap; add a thin hem without cloth physics.
+  import bmesh
+  bm=bmesh.new(); bm.from_mesh(dress.data); bm.faces.ensure_lookup_table()
+  bmesh.ops.delete(bm,geom=[bm.faces[-2]],context='FACES_ONLY'); bm.to_mesh(dress.data); bm.free()
+  mod=dress.modifiers.new('Skirt fabric thickness','SOLIDIFY'); mod.thickness=w*.012
 # Optional user-supplied licensed base body; normalized independently to head base.
 body_path=params.get('base_body_obj')
 if '--full-body' in sys.argv and body_path:
@@ -629,10 +872,16 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
      for name,value in body_weights('leg.'+side,z,x).items():
       weights[name]=weights.get(name,0.)+mix*value
     return weights
+   if part=='skirt':
+    # Broad blend follows the roots of both thighs, avoiding rigid skirt swinging through the legs.
+    a=smooth((joint_z('thigh.L')-z)/(H*.20)); t=smooth((x-X+H*.09)/(H*.18))
+    return {'pelvis':1-a,'thigh.L':a*t,'thigh.R':a*(1-t)}
    if part=='pelvis': return {'pelvis':1.}
    if part=='neck': return transition(z,joint_z('head'),H*.022,'neck','head')
-   if part=='torso':
+   if part in ('torso','torso_neck'):
     if z<joint_z('spine')+H*.034: return transition(z,joint_z('spine'),H*.034,'pelvis','spine')
+    if part=='torso_neck' and z>joint_z('head')-H*.018: return transition(z,joint_z('head'),H*.018,'neck','head')
+    if part=='torso_neck' and z>joint_z('neck')-H*.040: return transition(z,joint_z('neck'),H*.040,'chest','neck')
     return transition(z,joint_z('chest'),H*.055,'spine','chest')
    if part.startswith('arm.'):
     side=part[-1]
@@ -655,7 +904,7 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
    groups={}
    for v in ob.data.vertices:
     q=world @ v.co
-    weights=body_weights(ob['ch_part'],q.z,q.x)
+    weights={'head':1.} if ob.get('ch_unified_neck') and v.index>=ob['ch_head_seam_start'] else body_weights(ob['ch_part'],q.z,q.x)
     for name,weight in weights.items():
      if weight<=0: continue
      if name not in groups: groups[name]=ob.vertex_groups.new(name=name)
@@ -694,9 +943,10 @@ def motion_keyframes(mode,settings,height):
     r['thigh.'+side]=(stride*swing,0,0)
     r['shin.'+side]=(-(.055+.52*lift),0,0)
     r['foot.'+side]=(-.14*swing+.18*lift,0,0)
-    r['upper_arm.'+side]=(-arms*swing,0,0)
-    r['forearm.'+side]=(.10+arms*.38*max(0.,-swing),0,0)
-    r['hand.'+side]=(.035*swing,0,0)
+    sign=1 if side=='L' else -1
+    r['upper_arm.'+side]=(-arms*swing,.018*sign,.025*sign)
+    r['forearm.'+side]=(.14+arms*.32*max(0.,-swing),.020*sign,0)
+    r['hand.'+side]=(.025*swing,.025*sign,.018*sign)
   elif mode=='turn':
    # Turn left toward a new heading, pause briefly through the second footstep, then return.
    u=i%cycle/cycle
@@ -715,6 +965,10 @@ def motion_keyframes(mode,settings,height):
    r['chest']=(.017*twice,0,sway*.30*t)
    r['neck']=(-.008*twice,0,-sway*.15*t)
    r['head']=(-.012*twice,0,-sway*.28*t)
+   for side,sign in [('L',1),('R',-1)]:
+    r['upper_arm.'+side]=(.025*twice,.016*sign,.018*sign)
+    r['forearm.'+side]=(.085+.018*t*sign,.018*sign,0)
+    r['hand.'+side]=(.012*t,.016*sign,.014*sign)
   frames.append((i+1,root_offset,r))
  return cycle,frames
 def foot_contact(mode,settings,height,cycle,index,side):
@@ -856,7 +1110,11 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
   scene['ch_motion_preview']=mode
   if mode=='forward': scene.frame_end=cycle+1
  scene.frame_set(1)
+ rig_name=rig.name
  def start_motion():
+  try:
+   if bpy.context.scene.get('ch_motion_preview')!=mode or bpy.data.objects.get(rig_name)!=rig: return None
+  except ReferenceError: return None
   for window in bpy.context.window_manager.windows:
    for area in window.screen.areas:
     if area.type=='VIEW_3D':
@@ -868,15 +1126,17 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
 if '--full-body' in sys.argv and 'rig' in locals() and not params.get('show_rig',False):
  rig.select_set(False)
  rig.hide_set(True)
+ bpy.context.view_layer.objects.active=None
+ for ob in bpy.context.selected_objects: ob.select_set(False)
 mid=(lo+hi)/2
 h=(hi-lo).length
 bpy.context.scene.unit_settings.system='METRIC'
 for screen in bpy.data.screens:
  for area in screen.areas:
   if area.type=='VIEW_3D':
-   sp=area.spaces.active; sp.shading.type='SOLID'; sp.shading.color_type='TEXTURE'; sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
+   sp=area.spaces.active; sp.shading.type='MATERIAL' if params.get('material_preview',False) else 'SOLID'; sp.shading.color_type='TEXTURE'; sp.overlay.show_overlays=bool(params.get('show_rig',False)); sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
+ managed_blender_preview(exe,script,[str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
  say('已啟動完整人物預覽，可在 Blender 另存 blend；人體仍是程序化原型。' if full_body else '獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
@@ -902,7 +1162,7 @@ if pts:
     sp=area.spaces.active; sp.shading.type='SOLID'; sp.shading.color_type='TEXTURE'; sp.shading.light='STUDIO'; sp.overlay.show_overlays=False
     sp.region_3d.view_location=center; sp.region_3d.view_distance=max(extent*3,0.001); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
- subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)])
+ managed_blender_preview(exe,script,[str(model)])
  say('已啟動 Blender GPU 預覽（獨立視窗，平滑法線；材質可切換至材質預覽）')
 def body_editor():
  exe=tools.get('Blender')
@@ -1000,7 +1260,7 @@ for screen in bpy.data.screens:
   if area.type=='VIEW_3D':
    area.spaces.active.region_3d.view_location=(0,0,h/2); area.spaces.active.region_3d.view_distance=h*2.5
 """,encoding='utf-8')
-  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',json.dumps([v.get() for v in vals])])
+  managed_blender_preview(exe,script,[json.dumps([v.get() for v in vals])])
  ttk.Button(controls,text='Blender 體型預覽',command=preview_body).pack(pady=12)
  def choose_base_body(kind):
   path=filedialog.askopenfilename(parent=win,title='選擇已授權的'+kind+'無頭人體 OBJ',filetypes=[('OBJ','*.obj')])
@@ -1030,6 +1290,22 @@ for screen in bpy.data.screens:
  ttk.Checkbutton(controls,text='顯示骨架（預覽）',variable=show_rig,command=lambda:appearance.update(show_rig=show_rig.get())).pack()
  fit_neck=tk.BooleanVar(value=appearance.get('fit_neck_opening',True))
  ttk.Checkbutton(controls,text='自動適應開放頸口（合適時高領）',variable=fit_neck,command=lambda:appearance.update(fit_neck_opening=fit_neck.get())).pack()
+ pbr_preview=tk.BooleanVar(value=appearance.get('material_preview',False))
+ ttk.Checkbutton(controls,text='PBR 材質預覽（較耗 GPU）',variable=pbr_preview,command=lambda:appearance.update(material_preview=pbr_preview.get())).pack()
+ match_skin=tk.BooleanVar(value=appearance.get('match_untextured_skin',True))
+ ttk.Checkbutton(controls,text='無貼圖臉部使用估計膚色',variable=match_skin,command=lambda:appearance.update(match_untextured_skin=match_skin.get())).pack()
+ ttk.Label(controls,text='服裝款式').pack(pady=(7,1))
+ top_choices={'短袖':'short_sleeve','長袖':'long_sleeve','無袖':'sleeveless'}
+ bottom_choices={'長褲':'pants','短褲':'shorts','裙裝':'skirt'}
+ for key,choices,default in [('top_style',top_choices,'短袖'),('bottom_style',bottom_choices,'長褲')]:
+  var=tk.StringVar(value=next((label for label,val in choices.items() if val==appearance.get(key)),default))
+  cb=ttk.Combobox(controls,textvariable=var,values=list(choices),state='readonly'); cb.pack(fill='x',padx=8,pady=2)
+  cb.bind('<<ComboboxSelected>>',lambda e,k=key,v=var,c=choices:appearance.update({k:c[v.get()]}))
+ smile=tk.BooleanVar(value=appearance.get('expression_preview')=='smile')
+ ttk.Checkbutton(controls,text='微笑表情（可辨識嘴部開口時）',variable=smile,command=lambda:appearance.update(expression_preview='smile' if smile.get() else 'neutral')).pack()
+ smile_strength=tk.DoubleVar(value=appearance.get('expression_strength',.65))
+ ttk.Scale(controls,from_=0,to=1,variable=smile_strength,command=lambda v:appearance.update(expression_strength=float(v))).pack(fill='x',padx=8)
+
  ttk.Label(controls,text='預設隱藏骨架，可在 Blender 大綱視窗重新顯示。',wraplength=270).pack(pady=2)
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
  ttk.Button(controls,text='站立動畫（Blender）',command=lambda:preview_character('sway')).pack(pady=4)
@@ -1037,6 +1313,7 @@ for screen in bpy.data.screens:
  ttk.Button(controls,text='前進步行（內建人體，單循環）',command=lambda:preview_character('forward')).pack(pady=4)
  ttk.Button(controls,text='轉身動畫（內建人體）',command=lambda:preview_character('turn')).pack(pady=4)
  ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
+ ttk.Label(controls,text='預覽共用一個 Blender 視窗；更換人物前請先另存需要保留的場景。',wraplength=270).pack(pady=4)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
  global busy
@@ -1781,7 +2058,7 @@ def reference_thumbnail(item):
  import io, urllib.request
  url=item.get('thumbnail') or item.get('asset_url','')
  if not reference_https(url,'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.11 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
  limit=4*1024*1024
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
@@ -1806,7 +2083,7 @@ def reference_resolve_video(item):
  path=unquote(urlsplit(source).path)
  if not path.startswith('/wiki/File:') or len(path)>1024: raise ValueError('無法辨識 Commons 影片頁面')
  params={'action':'query','titles':path[len('/wiki/'):],'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiextmetadatafilter':'LicenseShortName','format':'json'}
- req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)'})
+ req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.11 (https://github.com/sp058107-tech/CityHearts-Studio)'})
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'commons.wikimedia.org'): raise ValueError('無效的 Commons 回應')
   raw=r.read(1024*1024+1)
@@ -1858,7 +2135,7 @@ def reference_video_bytes(item,cancel):
  formats={'video/webm':'matroska','video/mp4':'mov','video/ogg':'ogg','application/ogg':'ogg'}
  if not reference_https(url,'upload.wikimedia.org') or mime not in formats: raise ValueError('不支援的影片來源或格式')
  limit=16*1024*1024
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.11 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
  chunks=[]; size=0; end=time.monotonic()+35
  if cancel.is_set(): raise RuntimeError('已取消')
  with reference_opener().open(req,timeout=10) as r:
