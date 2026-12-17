@@ -2,20 +2,29 @@ import json, hashlib, zipfile, tempfile, shutil, urllib.request, re, os, sys, su
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-VERSION='0.20.0'
 DEFAULT_SOURCE='https://raw.githubusercontent.com/sp058107-tech/CityHearts-Studio/main/update.json'
 FILES={'studio.py','texture.py','updater.py','Start.bat','Start.ps1','version.json','README.txt'}
-def secure_open(url,timeout):
+def secure_open(url,timeout,*,fresh=False):
  ctx=ssl.create_default_context()
  try:
   import certifi
   ctx.load_verify_locations(cafile=certifi.where())
  except (ImportError,OSError,ssl.SSLError): pass
- return urllib.request.urlopen(url,timeout=timeout,context=ctx)
+ request=urllib.request.Request(url,headers={'Cache-Control':'no-cache','Pragma':'no-cache'} if fresh else {})
+ return urllib.request.urlopen(request,timeout=timeout,context=ctx)
 def ver(s):
  if not re.fullmatch(r'\d+\.\d+(?:\.\d+)?',s): raise ValueError('版本格式錯誤')
  return tuple((list(map(int,s.split('.')))+[0,0])[:3])
-def install(base, archive):
+def current_version(base):
+ value=json.loads((Path(base)/'version.json').read_text(encoding='utf-8-sig'))['version']
+ ver(value)
+ return value
+
+def version_status(current, offered):
+ a,b=ver(current),ver(offered)
+ return 'newer' if b>a else ('latest' if b==a else 'older')
+
+def install(base, archive, expected_version=None):
  with zipfile.ZipFile(archive) as z:
   entries={}
   for i in z.infolist():
@@ -27,8 +36,11 @@ def install(base, archive):
   if not FILES.issubset(entries): raise ValueError('更新包缺少必要檔案')
   data={n:z.read(i) for n,i in entries.items()}
   new=json.loads(data['version.json'])['version']
-  current=json.loads((base/'version.json').read_text())['version']
-  if ver(new)<=ver(current): raise ValueError('更新版本必須比目前版本新')
+  current=current_version(base)
+  if expected_version is not None and ver(new)!=ver(expected_version): raise ValueError(f'更新包版本 {new} 與線上公告 {expected_version} 不一致，請稍後重試。')
+  relation=version_status(current,new)
+  if relation=='latest': return None
+  if relation=='older': raise ValueError(f'目前版本 v{current} 比更新包 v{new} 新，不會降級。')
   for n in ('studio.py','texture.py','updater.py'): compile(data[n],n,'exec')
   backup=base/'update_backups'/current; backup.mkdir(parents=True,exist_ok=False)
   for n in FILES:
@@ -49,7 +61,7 @@ def old_backups(base):
  for p in root.iterdir():
   if p.is_symlink() or not p.is_dir() or getattr(p.stat(),'st_file_attributes',0)&1024: continue
   try:
-   if ver(p.name)>=ver(VERSION): continue
+   if ver(p.name)>=ver(current_version(base)): continue
    entries=list(p.iterdir())
    if not entries or any(x.name not in FILES or not x.is_file() or x.is_symlink() or getattr(x.stat(),'st_file_attributes',0)&1024 for x in entries): continue
    if json.loads((p/'version.json').read_text())['version']!=p.name: continue
@@ -73,16 +85,18 @@ def show(root,base,is_busy):
   if u:
    if not u.startswith('https://'): messagebox.showerror('錯誤','必須使用 HTTPS'); return
    cfg.write_text(json.dumps({'url':u}),encoding='utf-8')
- def apply(p, trusted_online=False):
+ def apply(p, trusted_online=False, expected_version=None):
   if is_busy(): raise ValueError('生成中，不能更新')
   if not trusted_online and not messagebox.askyesno('確認更新','僅安裝你信任的程式更新包。更新完成後將自動重新啟動工作室。繼續？'): return
-  new=install(base,p)
+  new=install(base,p,expected_version=expected_version)
+  if new is None:
+   messagebox.showinfo('更新',f'目前已是最新版本 v{current_version(base)}，無需重新安裝。',parent=w); return False
   try:
    helper="import os,sys,time,subprocess; time.sleep(2); subprocess.Popen([sys.executable,sys.argv[1]],cwd=sys.argv[2],creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))"
    subprocess.Popen([sys.executable,'-c',helper,str(base/'studio.py'),str(base)],cwd=str(base),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
   except OSError as e:
    messagebox.showwarning('更新完成','已更新至 '+new+'，但無法自動重開，請手動開啟 Start.bat。\n'+str(e))
-  root.destroy()
+  root.destroy(); return True
  def local():
   p=filedialog.askopenfilename(filetypes=[('更新 ZIP','*.zip')]);
   if p:
@@ -106,8 +120,9 @@ def show(root,base,is_busy):
   def worker():
    try:
     if not u.startswith('https://'): raise ValueError('更新來源必須為 HTTPS')
-    with secure_open(u,15) as response: m=json.loads(response.read(100000))
-    if ver(m['version'])<=ver(VERSION): q.put(('latest',None)); return
+    with secure_open(u,15,fresh=True) as response: m=json.loads(response.read(100000))
+    current=current_version(base); relation=version_status(current,m['version'])
+    if relation!='newer': q.put((relation,(current,m['version']))); return
     if not m['url'].startswith('https://'): raise ValueError('下載網址必須為 HTTPS')
     q.put(('stage','下載 '+m['version']))
     with secure_open(m['url'],30) as response:
@@ -120,7 +135,7 @@ def show(root,base,is_busy):
       if len(data)>50_000_000: raise ValueError('更新包過大')
       if total>0: q.put(('percent',min(95,95*len(data)/total)))
     if hashlib.sha256(data).hexdigest()!=m['sha256'].lower(): raise ValueError('SHA256 驗證失敗')
-    q.put(('ready',bytes(data)))
+    q.put(('ready',(bytes(data),m['version'])))
    except Exception as e: q.put(('error',str(e)))
   def poll():
    if cancel.is_set() or not progress.winfo_exists(): return
@@ -136,13 +151,15 @@ def show(root,base,is_busy):
       bar.stop(); bar.configure(mode='determinate',value=96); label.configure(text='驗證及安裝，完成後自動重啟…'); progress.update_idletasks()
       try:
        with tempfile.TemporaryDirectory() as d:
-        p=Path(d)/'update.zip'; p.write_bytes(value); apply(p,trusted_online=True)
+        p=Path(d)/'update.zip'; p.write_bytes(value[0]); applied=apply(p,trusted_online=True,expected_version=value[1])
+       if not applied: progress.destroy()
       except Exception as e:
        progress.destroy(); messagebox.showerror('更新失敗',str(e),parent=w)
       return
      else:
       bar.stop(); progress.destroy()
-      if kind=='latest': messagebox.showinfo('更新','目前已是最新版本',parent=w)
+      if kind=='latest': messagebox.showinfo('更新',f'目前已是最新版本 v{value[0]}，不需下載。',parent=w)
+      elif kind=='older': messagebox.showinfo('更新',f'目前 v{value[0]} 比線上 v{value[1]} 新，不會降級。',parent=w)
       else: messagebox.showerror('更新失敗',value,parent=w)
       return
    except queue.Empty: progress.after(100,poll)
@@ -160,7 +177,7 @@ def show(root,base,is_busy):
  w=tk.Toplevel(root); w.title('City Hearts 更新中心'); w.geometry('460x350'); w.transient(root)
  w.protocol('WM_DELETE_WINDOW',w.destroy)
  w.bind('<Escape>',lambda e:(w.destroy(),'break')[1])
- ttk.Label(w,text='目前版本 '+VERSION).pack(pady=12)
+ ttk.Label(w,text='目前版本 v'+current_version(base)).pack(pady=12)
  for t,f in [('設定線上更新來源',configure),('檢查線上更新',online),('匯入新版 ZIP 更新',local),('移除舊版程式備份',cleanup)]: ttk.Button(w,text=t,command=f).pack(fill='x',padx=25,pady=5)
  ttk.Label(w,text='更新僅替換程式檔案，保留 projects 資料夾。').pack(pady=8)
  ttk.Button(w,text='關閉更新中心',command=w.destroy).pack(pady=4)
