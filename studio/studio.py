@@ -681,7 +681,7 @@ if '--full-body' in sys.argv:
    for i in range(n):
     a=2*math.pi*i/n
     # Mild rounded front silhouette rather than a purely cylindrical torso.
-    profile=.036*math.exp(-((z+1.12)/.36)**2)*max(0.,-math.sin(a))**2 if name=='Unified torso and neck' else 0.
+    profile=(.055*math.exp(-((z+.98)/.39)**2)*max(0.,-math.sin(a))**2-.025*math.exp(-((z+.64)/.45)**2)*max(0.,math.sin(a))**2) if name=='Unified torso and neck' else 0.
     vs.append((mid.x+(x+rx*math.cos(a))*w,mid.y+(y+ry*math.sin(a)-profile)*w,lo.z+z*h))
   if terminal:
    assert len(terminal)==n
@@ -712,8 +712,8 @@ if '--full-body' in sys.argv:
    if max(v.x for v in vs)-min(v.x for v in vs)<w*.55: continue
    if opening is None or len(vs)>len(opening): opening=vs
  fitted=bool(opening)
- shoulder_lift=.17 if fitted else 0.
- neck_base=-.15 if fitted else -.32
+ shoulder_lift=.30 if fitted else .02
+ neck_base=-.07 if fitted else -.30
  # Built-in skeleton is anchored to the actual section geometry, before height normalization.
  def pt(x,y,z): return Vector((mid.x+x*w,mid.y+y*w,lo.z+z*h))
  def bp(name,a,b,parent=None):
@@ -736,9 +736,9 @@ if '--full-body' in sys.argv:
   bp('shin.'+label,(leg_x,0,-3.85),(leg_x,0,-5.04),'thigh.'+label)
   bp('foot.'+label,(leg_x,0,-5.04),(leg_x,-.38,-5.21),'shin.'+label)
  # Single connected torso-to-neck surface; original head vertices and UVs remain untouched.
- torso_sections=[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.20,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46)]
+ torso_sections=[(-2.15,0,.015,.77*hip,.43),(-1.94,0,.012,.73*waist,.40),(-1.68,0,.005,.65*waist,.35),(-1.43,0,-.015,.67*waist,.36),(-1.13,0,-.035,.79*chest,.45),(-.84,0,-.005,.85*chest,.46)]
  if fitted:
-  torso_sections.extend([(-.52,0,0,.90*shoulder,.36),(-.31,0,0,.89*shoulder,.34),(-.21,0,0,.74*shoulder,.33),(-.105,nx*.25,ny*.25,.53*shoulder,.31)])
+  torso_sections.extend([(-.57,0,.015,.88*shoulder,.41),(-.35,0,.015,.91*shoulder,.37),(-.17,0,.01,.83*shoulder,.34),(-.075,nx*.25,ny*.25,.58*shoulder,.30)])
   center=sum(opening,Vector((0,0,0)))/len(opening)
   angles=sorted(((math.atan2(v.y-center.y,v.x-center.x)%(2*math.pi),v) for v in opening),key=lambda q:q[0])
   angles=[(angles[-1][0]-2*math.pi,angles[-1][1])]+angles+[(angles[0][0]+2*math.pi,angles[0][1])]
@@ -748,29 +748,38 @@ if '--full-body' in sys.argv:
    for (a0,v0),(a1,v1) in zip(angles,angles[1:]):
     if a0<=a<=a1:
      q=v0.lerp(v1,(a-a0)/max(a1-a0,1e-8))
-     terminal.append(center+(q-center)*1.009+Vector((0,0,.006*h))); break
+     terminal.append(center+(q-center)*1.012+Vector((0,0,.012*h))); break
   torso=rings_mesh('Unified torso and neck',torso_sections,top,terminal=terminal)
   torso['ch_neck_opening_fit']=True
  else:
   torso_sections.extend([(-.52,0,0,.90*shoulder,.36),(-.40,0,0,.87*shoulder,.32),(-.29,0,0,.62*shoulder,.29),(-.20,nx*.25,ny*.25,.30,.27),(-.16,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.12,nx,ny,nrx*.93,nry*.93)])
   torso=rings_mesh('Unified torso and neck',torso_sections,top)
-  torso.data.materials.append(skin)
-  for poly in torso.data.polygons:
-   if 8*ring_steps*64<=poly.index<(torso['ch_ring_count']-1)*64 or poly.index==len(torso.data.polygons)-1: poly.material_index=1
+ # A low, rounded shirt neckline exposes the continuous skin from the neck into the upper chest.
+ # Skin and shirt share the generated surface; original phototextured head is never remeshed.
+ torso.data.materials.append(skin)
+ for poly in torso.data.polygons:
+  c=poly.center; z=(c.z-lo.z)/h; x=abs(c.x-mid.x)/w
+  front=max(0.,min(1.,(mid.y-c.y)/(w*.27)))
+  width=.60 if fitted else .46
+  neckline=(-.19 if fitted else -.125)-(.30 if fitted else .20)*front*max(0.,1-(x/width)**2)
+  if z>=neckline and x<=width or z>=(-.07 if fitted else -.055): poly.material_index=1
  torso['ch_unified_neck']=True
  torso['ch_head_seam_start']=len(torso.data.vertices)-64
+ # Retain the true seam reference to classify weights after the shoulder union.
+ seam_points=[v.co.copy() for v in torso.data.vertices[torso['ch_head_seam_start']:]]
+ sleeves=[]
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
   x=side*.85*shoulder
-  arm_sections=[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.18,x,0,.235*arm,.235*arm),(-1.14,x,0,.237*arm,.237*arm),(-1.05,x,0,.25*arm,.25*arm),(-.66,x*.94,0,.26*arm,.25*arm),(-.47,x*.86,0,.23*arm,.23*arm),(-.37,x*.78,0,.14*arm,.16*arm)]
+  arm_sections=[(-2.48,x,0,.13*arm,.14*arm),(-2.20,x,0,.18*arm,.19*arm),(-1.75,x,0,.21*arm,.21*arm),(-1.40,x,0,.19*arm,.21*arm),(-1.18,x,0,.235*arm,.235*arm),(-1.14,x,0,.237*arm,.237*arm),(-1.05,x,0,.25*arm,.25*arm),(-.70,x*.98,.005,.25*arm,.25*arm),(-.51,x*.94,.008,.25*arm,.25*arm),(-.39,x*.82,.012,.205*arm,.20*arm),(-.34,x*.72,.015,.12*arm,.13*arm)]
   # Raise the upper sleeve with the real-neck shoulders rather than leaving a detached shoulder.
-  arm_sections=[(z+shoulder_lift*max(0.,min(1.,(z+1.05)/.68)),x0+side*.25*max(0.,min(1.,(-z-.37)/2.11)),y,r1,r2) for z,x0,y,r1,r2 in arm_sections]
+  arm_sections=[(z+shoulder_lift*max(0.,min(1.,(z+1.05)/.71)),x0+side*.25*max(0.,min(1.,(-z-.37)/2.11)),y,r1,r2) for z,x0,y,r1,r2 in arm_sections]
   if top_kind=='long_sleeve':
    arm_sections=[(z,x0,y,r1+.022,r2+.022) for z,x0,y,r1,r2 in arm_sections]
   elif top_kind=='short_sleeve':
    arm_sections=[(z,x0,y,r1+(.027 if j>=5 else 0),r2+(.027 if j>=5 else 0)) for j,(z,x0,y,r1,r2) in enumerate(arm_sections)]
   sleeve=rings_mesh('Sleeve and arm',arm_sections,top if top_kind=='long_sleeve' else skin)
-  sleeve['ch_sleeve_style']=top_kind
+  sleeve['ch_sleeve_style']=top_kind; sleeves.append(sleeve)
   if top_kind=='short_sleeve':
    sleeve.data.materials.append(top)
    for poly in sleeve.data.polygons:
@@ -780,7 +789,7 @@ if '--full-body' in sys.argv:
   for finger in range(4):
    fx=x+(finger-1.5)*.065
    length=(.19,.23,.22,.17)[finger]
-   ell('Finger',fx,-.015,-2.73-length*.35,.037,.045,length,skin)
+   ell('Finger',fx,-.018-length*.020,-2.73-length*.35,.041,.050,length,skin)
   ell('Thumb',x-side*.15,-.035,-2.61,.055,.065,.13,skin)
   x=side*.43*hip
   leg_sections=[(-5.12,x,0,.17,.19),(-4.85,x,0,.21,.23),(-4.35,x,0,.28,.28),(-3.85,x,0,.23,.24),(-3.55,x,0,.27,.28),(-3.30,x,0,.31,.31),(-3.26,x,0,.32,.32),(-3.05,x,0,.37,.36),(-2.48,x,0,.39,.38),(-2.22,x,0,.35,.34)]
@@ -795,6 +804,220 @@ if '--full-body' in sys.argv:
   foot.data.materials.append(sole)
   for poly in foot.data.polygons:
    if poly.index<2*ring_steps*64 or poly.index==len(foot.data.polygons)-2: poly.material_index=1
+ # Union the torso and both upper limbs into a single connected, smooth shoulder surface.
+ # The source head, its UVs and shape keys are not part of this operation.
+ def unite_upper_body(torso,sleeves,seam_points):
+  import bmesh
+  from mathutils.kdtree import KDTree
+  parts=[torso]+sleeves
+  materials=[top,skin]
+  source_trees=[]
+  for obj in parts:
+   coords=[obj.matrix_world @ v.co for v in obj.data.vertices]
+   faces=[tuple(poly.vertices) for poly in obj.data.polygons]
+   source_trees.append(BVHTree.FromPolygons(coords,faces))
+  # Seam landmarks are retained even though the rest of the upper body is remeshed.
+  seam_kd=KDTree(len(seam_points))
+  for i,co in enumerate(seam_points): seam_kd.insert(co,i)
+  seam_kd.balance()
+  bpy.ops.object.select_all(action='DESELECT')
+  for obj in parts: obj.select_set(True)
+  bpy.context.view_layer.objects.active=torso
+  bpy.ops.object.join(); upper=bpy.context.object
+  bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+  # Small voxels retain anatomy; smoothing softens the sleeve/torso union rather than intersecting shells.
+  remesh=upper.modifiers.new('Continuous upper body','REMESH'); remesh.mode='VOXEL'; remesh.voxel_size=h*.015
+  bpy.ops.object.modifier_apply(modifier=remesh.name)
+  bm=bmesh.new(); bm.from_mesh(upper.data)
+  # Keep the largest connected component only if discarded parts are tiny voxel artifacts.
+  seen=set(); components=[]
+  for v in bm.verts:
+   if v in seen: continue
+   component=[]; stack=[v]
+   while stack:
+    current=stack.pop()
+    if current in seen: continue
+    seen.add(current); component.append(current); stack.extend(e.other_vert(current) for e in current.link_edges if e.other_vert(current) not in seen)
+   components.append(component)
+  largest=max(components,key=len)
+  if len(largest)<sum(map(len,components))*.96:
+   bm.free(); raise RuntimeError('Upper body continuity failed: disconnected shoulder geometry')
+  keep=set(largest)
+  if len(components)>1: bmesh.ops.delete(bm,geom=[v for v in bm.verts if v not in keep],context='VERTS')
+  bm.to_mesh(upper.data); bm.free()
+  sm=upper.modifiers.new('Organic shoulder smoothing','SMOOTH'); sm.factor=.66; sm.iterations=10
+  bpy.ops.object.modifier_apply(modifier=sm.name)
+  # Broader smoothing only around the deltoid and armpit, leaving wrists and waist proportions intact.
+  shoulders=upper.vertex_groups.new(name='CH shoulder smoothing mask')
+  for v in upper.data.vertices:
+   q=upper.matrix_world @ v.co; z=(q.z-lo.z)/h; lateral=abs(q.x-mid.x)/w
+   strength=max(0.,min(1.,(z+1.15)/.52))*max(0.,min(1.,(lateral-.37)/.26))
+   if strength>.01: shoulders.add([v.index],strength,'REPLACE')
+  smooth_shoulder=upper.modifiers.new('Deltoid and armpit blend','SMOOTH'); smooth_shoulder.factor=.75; smooth_shoulder.iterations=25; smooth_shoulder.vertex_group=shoulders.name
+  bpy.ops.object.modifier_apply(modifier=smooth_shoulder.name); upper.vertex_groups.clear()
+  upper.name='Continuous upper body and neck'; upper['ch_part']='torso_neck'; upper['ch_unified_neck']=True
+  upper['ch_continuous_shoulders']=True; upper['ch_neck_opening_fit']=fitted
+  upper['ch_sleeve_style']=top_kind
+  # Cut the seam cap back to a plane below the source neck and bridge a continuous skin surface
+  # to the exact original lower-head boundary. This retains the head UV and avoids a voxel-rounded rim.
+  if fitted:
+   original_mesh=upper.data
+   bm=bmesh.new(); bm.from_mesh(original_mesh)
+   bmesh.ops.bisect_plane(bm,geom=list(bm.verts)+list(bm.edges)+list(bm.faces),dist=h*.0001,
+    plane_co=Vector((mid.x,mid.y,lo.z-h*.020)),plane_no=Vector((0,0,1)),clear_outer=True)
+   edges=[e for e in bm.edges if e.is_boundary]
+   # Only one simple, central boundary may be stitched automatically; malformed inputs keep the safe cap.
+   adj={}
+   for e in edges:
+    for v,u in (e.verts,tuple(reversed(e.verts))): adj.setdefault(v,[]).append(u)
+   valid=bool(adj) and all(len(ns)==2 for ns in adj.values())
+   ordered=[]
+   if valid:
+    start=min(adj,key=lambda v:math.atan2(v.co.y-mid.y,v.co.x-mid.x)); ordered=[start]
+    prev=None; curr=start
+    while True:
+     nxt=next(v for v in adj[curr] if v!=prev)
+     if nxt==start: break
+     if nxt in ordered: valid=False; break
+     ordered.append(nxt); prev,curr=curr,nxt
+    valid=valid and len(ordered)==len(adj) and len(ordered)>=8
+   if valid:
+    # Order both loops consistently by polar angle around the source neck center.
+    center=sum(opening,Vector((0,0,0)))/len(opening)
+    def polar(q): return math.atan2(q.y-center.y,q.x-center.x)%(2*math.pi)
+    # Use a winding-preserving cyclic ordering and only accept star-shaped source boundaries.
+    ordered=sorted(ordered,key=lambda v:polar(v.co))
+    target=sorted(opening,key=polar)
+    if any(bm.edges.get((u,v)) is None for u,v in zip(ordered,ordered[1:]+ordered[:1])): valid=False
+    # Reject a source boundary if polar sorting would change its actual edge adjacency.
+    source_edges={tuple(sorted((tuple(u),tuple(v)))) for u,v in zip(opening,opening[1:]+opening[:1])}
+    if any(tuple(sorted((tuple(u),tuple(v)))) not in source_edges for u,v in zip(target,target[1:]+target[:1])): valid=False
+    if valid:
+     outer=[bm.verts.new(v+Vector((0,0,h*.002))) for v in target]
+     # Zip two unequal rings. Each boundary edge is used exactly once.
+     aa=[polar(v.co) for v in ordered]; bb=[polar(v) for v in target]
+     n,m=len(ordered),len(outer); i=j=0
+     while i<n or j<m:
+      ai=aa[(i+1)%n]+(2*math.pi if i+1>=n else 0) if i<n else float('inf')
+      bj=bb[(j+1)%m]+(2*math.pi if j+1>=m else 0) if j<m else float('inf')
+      u=ordered[i%n]; v=outer[j%m]
+      if ai<=bj: face=(u,ordered[(i+1)%n],v); i+=1
+      else: face=(u,outer[(j+1)%m],v); j+=1
+      bm.faces.new(face)
+     bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces))
+     bm.to_mesh(original_mesh)
+     upper['ch_exact_neck_rim']=True
+     seam_points=[v+Vector((0,0,h*.002)) for v in target]
+     seam_kd=KDTree(len(seam_points))
+     for i,co in enumerate(seam_points): seam_kd.insert(co,i)
+     seam_kd.balance()
+   bm.free()
+  # Skin/fabric: cut the existing mesh at a continuous neckline rather than assigning jagged voxel faces.
+  # Each cut edge uses one cached vertex, preserving connected topology and smooth contours.
+  def skin_field(q):
+   z=(q.z-lo.z)/h; x=abs(q.x-mid.x)/w
+   front=max(0.,min(1.,(mid.y-q.y)/(w*.30)))
+   width=.61 if fitted else .47
+   # Lower front scoop, a shallower back and natural shoulder coverage.
+   z0=(-.12 if fitted else -.15)-(.31 if fitted else .17)*front*max(0.,1-(x/width)**2)
+   neck=min(z-z0,(width-x)*.85+max(0.,z)*1.2)
+   if fitted and z>=-.015 and x<.56: neck=max(neck,.04)
+   if top_kind=='long_sleeve': return neck
+   side=1 if q.x>=mid.x else -1
+   d0=source_trees[0].find_nearest(q)[3]; da=source_trees[2 if side>0 else 1].find_nearest(q)[3]
+   # Locate sleeve boundary away from the torso, even when the arm comes close to the waist.
+   lateral=(d0-da)/h
+   if top_kind=='short_sleeve':
+    # A nearby forearm must not expose a skin stripe on the shirt's waist.
+    torso_radius=0.
+    for aa,bb in zip(torso_sections,torso_sections[1:]):
+     if aa[0]<=z<=bb[0]:
+      t=(z-aa[0])/(bb[0]-aa[0]); torso_radius=aa[3]*(1-t)+bb[3]*t; break
+    arm_skin=min(-1.14-z,lateral+.025,(x-torso_radius-.018)*1.15)
+   else: arm_skin=min(-.12-z,lateral-.01)
+   return max(neck,arm_skin)
+  old=upper.data; verts=[v.co.copy() for v in old.vertices]
+  values=[skin_field(upper.matrix_world @ v) for v in verts]
+  newfaces=[]; face_material=[]; cuts={}
+  def split_edge(a,b):
+   key=tuple(sorted((a,b)))
+   if key not in cuts:
+    t=values[a]/(values[a]-values[b])
+    if t<=1e-6: return a
+    if t>=1-1e-6: return b
+    cuts[key]=len(verts); verts.append(verts[a].lerp(verts[b],t))
+   return cuts[key]
+  for poly in old.polygons:
+   face=list(poly.vertices)
+   for material,sign in ((0,-1),(1,1)):
+    clipped=[]
+    for a,b in zip(face,face[1:]+face[:1]):
+     av=values[a]*sign>=0; bv=values[b]*sign>=0
+     if av: clipped.append(a)
+     if av!=bv: clipped.append(split_edge(a,b))
+    cleaned=list(dict.fromkeys(clipped))
+    if len(cleaned)>=3:
+     newfaces.append(tuple(cleaned)); face_material.append(material)
+  new=bpy.data.meshes.new('Continuous upper body surface'); new.from_pydata(verts,[],newfaces); new.update()
+  upper.data=new
+  bpy.data.meshes.remove(old)
+  for m in materials: new.materials.append(m)
+  for poly,material in zip(new.polygons,face_material): poly.material_index=material; poly.use_smooth=True
+  # Retain normalized seam and shoulder weight guides per vertex for the skeletal pass.
+  seam_attr=upper.data.attributes.new('ch_head_seam','FLOAT','POINT')
+  arm_attr=upper.data.attributes.new('ch_upper_arm_mix','FLOAT','POINT')
+  for v in upper.data.vertices:
+   q=upper.matrix_world @ v.co
+   seam_pos,_,distance=seam_kd.find(q)
+   # On the seam, retain the original head-following location despite voxel rounding.
+   # Snap only a narrow band near the opening, not the surrounding shoulder or facial geometry.
+   if distance<h*.018 and q.z>=seam_pos.z-h*.014:
+    seam_attr.data[v.index].value=1.
+   else: seam_attr.data[v.index].value=0.
+   side=1 if q.x>=mid.x else -1
+   d0=source_trees[0].find_nearest(q)[3]
+   da=source_trees[2 if side>0 else 1].find_nearest(q)[3]
+   # Favor the actual limb below the armpit, blend both fields only in the shoulder junction.
+   t=max(0.,min(1.,.5+(d0-da)/(h*.14)))
+   t=t*t*(3-2*t)
+   if q.z<lo.z-h*.92 and abs(q.x-mid.x)>w*.76: t=max(t,.94)
+   arm_attr.data[v.index].value=t
+  upper.data.update()
+  if upper.get('ch_exact_neck_rim') and len(objs)==1:
+   # Match the imported skin normals on the boundary, without modifying its original mesh/UV.
+   head=objs[0]; head_kd=KDTree(len(head.data.vertices)); normals=[]
+   normal_xform=head.matrix_world.to_3x3().inverted().transposed()
+   for v in head.data.vertices: head_kd.insert(head.matrix_world @ v.co,v.index)
+   head_kd.balance()
+   world_to_normal=upper.matrix_world.to_3x3().transposed()
+   for v in upper.data.vertices:
+    q=upper.matrix_world @ v.co; _,i,distance=head_kd.find(q)
+    mix=max(0.,min(1.,1-distance/(h*.035)))
+    if mix>0:
+     n=world_to_normal @ (normal_xform @ head.data.vertices[i].normal)
+     normals.append(v.normal.lerp(n.normalized(),mix).normalized())
+    else: normals.append(v.normal.copy())
+   try: upper.data.normals_split_custom_set_from_vertices(normals)
+   except (AttributeError,RuntimeError): pass
+  # Legacy metadata is retained, but a point attribute now encodes the seam instead of an index range.
+  upper['ch_head_seam_start']=len(upper.data.vertices)
+  upper['ch_connected_components']=1
+  return upper
+ torso=unite_upper_body(torso,sleeves,seam_points)
+ for side in ('L','R'):
+  pieces=[o for o in bpy.context.scene.objects if o.get('ch_part')=='hand.'+side]
+  if len(pieces)<2: continue
+  bpy.ops.object.select_all(action='DESELECT')
+  for obj in pieces: obj.select_set(True)
+  bpy.context.view_layer.objects.active=pieces[0]; bpy.ops.object.join()
+  hand=bpy.context.object; hand.name='Continuous hand '+side
+  bpy.ops.object.transform_apply(location=False,rotation=False,scale=True)
+  rem=hand.modifiers.new('Palm and fingers union','REMESH'); rem.mode='VOXEL'; rem.voxel_size=h*.007
+  bpy.ops.object.modifier_apply(modifier=rem.name)
+  sm=hand.modifiers.new('Finger smoothing','SMOOTH'); sm.factor=.5; sm.iterations=5
+  bpy.ops.object.modifier_apply(modifier=sm.name)
+  hand['ch_hand_union']=True
+  for poly in hand.data.polygons: poly.use_smooth=True
  # Fuse the trousers only (not the face or shoes), so pelvis and legs move as one garment.
  if params.get('rig_preview') and bottom_kind=='pants' and top_kind!='robe':
   pieces=[o for o in bpy.context.scene.objects if o.get('ch_part') in ('pelvis','leg.L','leg.R')]
@@ -808,7 +1031,7 @@ if '--full-body' in sys.argv:
    for poly in trousers.data.polygons: poly.use_smooth=True
  # Fuse touching parts of the same material without destroying the face UV.
  for material in (() if params.get('rig_preview') else (skin,top,bottom)):
-  parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and not o.get('ch_unified_neck') and len(o.data.materials)==1 and o.data.materials[0]==material]
+  parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o not in objs and not o.get('ch_unified_neck') and not o.get('ch_hand_union') and len(o.data.materials)==1 and o.data.materials[0]==material]
   if not parts: continue
   bpy.ops.object.select_all(action='DESELECT')
   for o in parts: o.select_set(True)
@@ -983,7 +1206,16 @@ if '--full-body' in sys.argv and params.get('rig_preview'):
    groups={}
    for v in ob.data.vertices:
     q=world @ v.co
-    weights={'head':1.} if ob.get('ch_unified_neck') and v.index>=ob['ch_head_seam_start'] else body_weights(ob['ch_part'],q.z,q.x)
+    seam=ob.data.attributes.get('ch_head_seam') if ob.get('ch_continuous_shoulders') else None
+    guide=ob.data.attributes.get('ch_upper_arm_mix') if ob.get('ch_continuous_shoulders') else None
+    if seam and seam.data[v.index].value>.5: weights={'head':1.}
+    else:
+     weights=body_weights(ob['ch_part'],q.z,q.x)
+     if guide:
+      amount=max(0.,min(1.,guide.data[v.index].value)); side='L' if q.x>=X else 'R'
+      arm_weights=body_weights('arm.'+side,q.z,q.x)
+      weights={name:(1-amount)*value for name,value in weights.items()}
+      for name,value in arm_weights.items(): weights[name]=weights.get(name,0.)+amount*value
     for name,weight in weights.items():
      if weight<=0: continue
      if name not in groups: groups[name]=ob.vertex_groups.new(name=name)
@@ -1216,7 +1448,7 @@ for screen in bpy.data.screens:
    sp=area.spaces.active; sp.shading.type='MATERIAL' if params.get('material_preview',False) else 'SOLID'; sp.shading.color_type='TEXTURE'; sp.overlay.show_overlays=bool(params.get('show_rig',False)); sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
  managed_blender_preview(exe,script,[str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
- say('已啟動完整人物預覽，可在 Blender 另存 blend；人體仍是程序化原型。' if full_body else '細節預覽已更新：五官位置為估算，可在 Blender 調整並另存 blend')
+ say('已啟動完整人物預覽，可在 Blender 另存 blend；上半身採連續網格，仍為程序化原型。' if full_body else '細節預覽已更新：五官位置為估算，可在 Blender 調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
  exe=tools.get('Blender')
