@@ -162,6 +162,15 @@ assert any(v.co.z<height*.78 and v.co.y<-height*.025 for v in hair_object.data.v
 assert outfit['ch_sleeve']=='sleeveless'
 assert not any(abs(p.center.x)>height*.13 and p.center.z>height*.55 for p in outfit.data.polygons)
 assert {p.material_index for p in outfit.data.polygons}=={0,1}
+assert outfit['ch_interpolated_waist_seam']>0
+assert all(abs(sum(g.weight for g in v.groups)-1)<1e-5 for v in outfit.data.vertices)
+# Shared seam edges join both material sides instead of stepped face-centroid colors.
+from collections import defaultdict
+seams=defaultdict(set)
+for poly in outfit.data.polygons:
+ for edge in poly.edge_keys: seams[tuple(sorted(edge))].add(poly.material_index)
+assert sum(len(m)==2 for m in seams.values())>20
+assert max(abs(outfit.data.vertices[v].co.z-height*.575) for e,m in seams.items() if len(m)==2 for v in e)<.008
 assert robe_object is None
 assert len(body.data.vertices)==13380 and len(rig.data.bones)==163
 print('DISTINCT-PERSON-OK')
