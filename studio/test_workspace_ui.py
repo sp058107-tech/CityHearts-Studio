@@ -84,7 +84,7 @@ def namespace():
     tk=SimpleNamespace(**{n:Widget for n in ("Canvas","Text","Listbox")},StringVar=Var,DoubleVar=Var,BooleanVar=Var)
     calls=[]
     ns=dict(ttk=ttk,tk=tk,queue=queue,Path=Path,say=lambda *a:None,appearance={},mesh=None,
-        hair_style=Var("依照片自動"),tools={},ai_backend=Var("自動選擇"),ai_endpoint=Var(""),ai_model=Var(""),
+        hair_style=Var("依照片自動"),mother_preset=Var("女性母模"),tools={},ai_backend=Var("自動選擇"),ai_endpoint=Var(""),ai_model=Var(""),
         auto_blender=Var(True),auto_motion=Var("不播放"),online_state={"revision":0,"status":""},online_references=[],
         CH_PROVIDERS=(),ReferenceStore=lambda:SimpleNamespace(list_assets=lambda:[],root=Path(".")),
         ReferenceMemory=lambda:SimpleNamespace(entries=lambda:[]),
@@ -92,7 +92,7 @@ def namespace():
         preview_human_template=lambda *a,**kw:calls.append(("mother",a,kw)),
         gpu_preview=lambda:calls.append(("gpu",(),{})),
         reference_motion_preset=lambda mode:{"learned":False},detect=lambda:None)
-    functions=["StudioWorkspace","design_reference_records"]+list(PAGES)
+    functions=["StudioWorkspace","design_reference_records","preview_selected_mother","finish_auto_preview","start_photo_geometry","poll","run"]+list(PAGES)
     exec(compile(ast.Module(body=[NODES[n] for n in functions],type_ignores=[]),str(SOURCE),"exec"),ns)
     workspace=ns["StudioWorkspace"](Widget()); ns["workspace"]=workspace
     return ns,workspace,calls
@@ -147,7 +147,7 @@ class WorkspaceTests(unittest.TestCase):
         mode=next(x.kw["textvariable"] for x in widgets if "獨立眼球" in x.kw.get("values",[]))
         motion=next(x.kw["textvariable"] for x in widgets if "前進步行" in x.kw.get("values",[]))
         button=next(x for x in widgets if x.kw.get("text")=="套用並預覽")
-        for selection in ["原始模型（GPU）","獨立眼球","眉毛與睫毛","髮型細節","完整人物（照片實驗）"]:
+        for selection in ["原始模型（GPU）","獨立眼球","眉毛與睫毛","髮型細節","舊版拼接人物（實驗）"]:
             mode.set(selection); button.kw["command"]()
         self.assertEqual([c[0] for c in calls],["gpu","eye","eye","eye","eye"])
         self.assertEqual(calls[1][1],())
@@ -169,6 +169,44 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual([x[0] for x in calls],["mother","mother"])
         self.assertEqual([x[1][0] for x in calls],["female","male"])
         self.assertEqual(calls[0][1][1]["height_cm"],165)
+
+    def test_one_click_completion_uses_mother_not_legacy(self):
+        ns,w,calls=namespace()
+        ns.update(auto_preview_pending=True,tools={"Blender":"test"},busy=False)
+        ns["mother_preset"].set("男性母模"); ns["auto_motion"].set("前進步行")
+        ns["appearance"].update(skin_color="#cfa985",bottom_color="#453627")
+        ns["finish_auto_preview"](); ns["finish_auto_preview"]()
+        self.assertEqual([c[0] for c in calls],["mother"])
+        self.assertEqual(calls[0][1][0],"male")
+        self.assertEqual(calls[0][1][1]["motion"],"walk")
+        self.assertEqual(calls[0][1][1]["bottom_color"],"#453627")
+
+    def test_automatic_texture_and_failure_paths(self):
+        for event in [("texture",("face.obj",[],0.1)),("texture_error","failed"),("done","")]:
+            ns,w,calls=namespace()
+            ns.update(auto_preview_pending=True,tools={"Blender":"test"},busy=True,
+                      events=queue.Queue(),root=Widget(),status=Var(),draw=lambda:None)
+            ns["events"].put(event); ns["poll"]()
+            self.assertEqual([c[0] for c in calls],["mother"])
+            self.assertFalse(ns["auto_preview_pending"])
+
+    def test_auto_disabled_and_missing_blender(self):
+        for enabled,has_blender in [(False,True),(True,False)]:
+            ns,w,calls=namespace()
+            ns.update(auto_preview_pending=True,tools={"Blender":"test"} if has_blender else {})
+            ns["auto_blender"].set(enabled); ns["finish_auto_preview"]()
+            self.assertFalse(calls); self.assertFalse(ns["auto_preview_pending"])
+
+    def test_mica_start_failure_still_routes_to_mother(self):
+        ns,w,calls=namespace()
+        ns.update(auto_preview_pending=False,tools={"Blender":"test"},busy=False)
+        def fail():
+            ns["busy"]=True
+            raise ValueError("fixture")
+        ns["generate_face"]=fail
+        ns["start_photo_geometry"]()
+        self.assertEqual([c[0] for c in calls],["mother"])
+        self.assertFalse(ns["busy"])
 
     def test_menu_registration_and_no_legacy_sidebar_buttons(self):
         labels=set()
