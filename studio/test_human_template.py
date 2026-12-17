@@ -1,0 +1,116 @@
+"""Verify pinned CC0 cache, the real shared topology, official skinning and preview."""
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT=Path(__file__).resolve().parent
+SOURCE=ROOT/'studio.py'
+TREE=ast.parse(SOURCE.read_text(encoding='utf-8'))
+CONSTANTS={n.targets[0].id:n for n in TREE.body if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)}
+FUNCTIONS={n.name:n for n in TREE.body if isinstance(n,ast.FunctionDef)}
+
+def state():
+    ns={'Path':Path}
+    nodes=[CONSTANTS[n] for n in ('CH_HUMAN_COMMIT','CH_HUMAN_RAW','CH_HUMAN_SOURCES','CH_HUMAN_RUNTIME')]+[FUNCTIONS[n] for n in ('human_blob_sha','prepare_human_assets')]
+    exec(compile(ast.Module(body=nodes,type_ignores=[]),str(SOURCE),'exec'),ns)
+    return ns
+
+def fixture_cache(ns):
+    payloads={name:('fixture:'+name).encode() for name in ns['CH_HUMAN_SOURCES']}
+    ns['CH_HUMAN_SOURCES']={name:(rel,ns['human_blob_sha'](payloads[name])) for name,(rel,_) in ns['CH_HUMAN_SOURCES'].items()}
+    by_url={ns['CH_HUMAN_RAW']+rel:payloads[name] for name,(rel,_) in ns['CH_HUMAN_SOURCES'].items()}
+    return payloads,by_url
+
+class HumanAssetTests(unittest.TestCase):
+    def test_cache_download_once_and_shape_specific(self):
+        ns=state(); data,by_url=fixture_cache(ns); calls=[]
+        def fetch(url):calls.append(url);return by_url[url]
+        with tempfile.TemporaryDirectory() as tmp:
+            ns['prepare_human_assets'](tmp,'female',fetch=fetch)
+            self.assertEqual(len(calls),6)
+            self.assertFalse(any('-male-' in x for x in calls))
+            ns['prepare_human_assets'](tmp,'female',fetch=fetch)
+            self.assertEqual(len(calls),6)
+            ns['prepare_human_assets'](tmp,'male',fetch=fetch)
+            self.assertEqual(len(calls),9)
+            self.assertTrue((Path(tmp)/'SOURCE.txt').is_file())
+            # Corrupt a cached file: verify and repair only this asset.
+            (Path(tmp)/'base.obj').write_bytes(b'bad')
+            ns['prepare_human_assets'](tmp,'male',fetch=fetch)
+            self.assertEqual(len(calls),10)
+            self.assertEqual((Path(tmp)/'base.obj').read_bytes(),data['base.obj'])
+    def test_reject_wrong_hash_and_invalid_profile(self):
+        ns=state();fixture_cache(ns)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError,'驗證失敗'):
+                ns['prepare_human_assets'](tmp,'female',fetch=lambda url:b'bad')
+            self.assertFalse((Path(tmp)/'base.obj').exists())
+            with self.assertRaises(ValueError):
+                ns['prepare_human_assets'](tmp,'invalid',fetch=lambda url:b'bad')
+    def test_runtime_source_compiles(self):
+        compile(state()['CH_HUMAN_RUNTIME'],'ch_human_runtime.py','exec')
+
+VERIFY=r"""
+import bmesh
+body=bpy.data.objects['CH-Human Body']; outfit=bpy.data.objects['CH Training Outfit']; rig=bpy.data.objects['CH-Human Rig']
+assert len(body.data.vertices)==13380 and len(body.data.polygons)==13378
+assert all(len(p.vertices)==4 for p in body.data.polygons)
+assert len(rig.data.bones)==163 and rig['ch_official_weights']
+assert all(name in rig.data.bones for name in ('head','neck01','wrist.L','finger1-1.L','finger5-3.R'))
+bm=bmesh.new(); bm.from_mesh(body.data)
+assert all(len(e.link_faces)==2 for e in bm.edges)
+seen=set(); pending=[next(iter(bm.verts))]
+while pending:
+ v=pending.pop()
+ if v in seen: continue
+ seen.add(v); pending.extend(e.other_vert(v) for e in v.link_edges)
+assert len(seen)==13380;bm.free()
+assert outfit['ch_independent_clothing'] and body['ch_continuous_body']
+assert body.data!=outfit.data and len(body.data.uv_layers)==1
+for o in [body,outfit,*[x[0] for x in eyeobjects]]:
+ assert o.parent==rig and any(m.type=='ARMATURE' and m.object==rig for m in o.modifiers)
+ assert all(abs(sum(g.weight for g in v.groups)-1)<1e-5 for v in o.data.vertices)
+assert abs(max(v.co.z for v in body.data.vertices)-min(v.co.z for v in body.data.vertices)-height)<.0001
+assert len(bpy.context.scene.objects)==5
+from mathutils.bvhtree import BVHTree
+def mesh_bvh(ob):
+ dg=bpy.context.evaluated_depsgraph_get()
+ return BVHTree.FromObject(ob.evaluated_get(dg),dg)
+def evaluated():
+ dg=bpy.context.evaluated_depsgraph_get()
+ return [v.co.copy() for v in body.evaluated_get(dg).data.vertices]
+a=evaluated()
+for frame in (1,13,25):
+ scene.frame_set(frame);bpy.context.view_layer.update()
+ assert all(math.isfinite(x) for v in evaluated() for x in v)
+ assert not mesh_bvh(body).overlap(mesh_bvh(outfit)),('preview suit overlap',frame,gender)
+b=evaluated()
+scene.frame_set(13);b=evaluated()
+assert max((x-y).length for x,y in zip(a,b))>.003
+print('CH-HUMAN-QA-OK',gender)
+"""
+
+class HumanBlenderTests(unittest.TestCase):
+    def test_verified_adult_templates_and_clothes(self):
+        blender=shutil.which('blender')
+        ns=state()
+        assets=Path(os.environ.get('CH_HUMAN_SOURCE',ROOT/'mother_mesh_qa'/'source'))
+        if not blender or not all((assets/name).is_file() for name in ns['CH_HUMAN_SOURCES']):
+            self.skipTest('requires Blender and pinned CC0 asset cache (CH_HUMAN_SOURCE)')
+        for name,(_,digest) in ns['CH_HUMAN_SOURCES'].items():
+            self.assertEqual(ns['human_blob_sha']((assets/name).read_bytes()),digest)
+        with tempfile.TemporaryDirectory() as tmp:
+            script=Path(tmp)/'verify.py';script.write_text(ns['CH_HUMAN_RUNTIME']+'\n'+VERIFY)
+            for gender,height in (('female',168),('male',178)):
+                args={'preset':gender,'height_cm':height,'motion':'walk'}
+                r=subprocess.run([blender,'-b','-t','2','--factory-startup','--python-exit-code','1','--python',str(script),'--',str(assets),json.dumps(args)],capture_output=True,text=True,timeout=100)
+                self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+                self.assertIn('CH-HUMAN-QA-OK '+gender,r.stdout)
+
+if __name__=='__main__':unittest.main()
