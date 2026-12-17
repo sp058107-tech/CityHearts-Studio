@@ -113,4 +113,67 @@ class HumanBlenderTests(unittest.TestCase):
                 self.assertEqual(r.returncode,0,r.stdout+r.stderr)
                 self.assertIn('CH-HUMAN-QA-OK '+gender,r.stdout)
 
+class FaceTransferTests(unittest.TestCase):
+    def test_frontal_fit_local_atlas_hair_and_neck_continuity(self):
+        import numpy as np
+        from PIL import Image
+        blender=shutil.which('blender')
+        ns=state()
+        assets=Path(os.environ.get('CH_HUMAN_SOURCE',ROOT/'mother_mesh_qa'/'source'))
+        if not blender or not all((assets/name).is_file() for name in ns['CH_HUMAN_SOURCES']):
+            self.skipTest('requires Blender and pinned CC0 asset cache')
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp=Path(tmp); face=tmp/'mesh.obj'
+            # Synthetic, non-personal frontal surface with known scale/landmarks.
+            x=np.linspace(-.10,.10,45); y=np.linspace(-.14,.13,55)
+            with face.open('w') as out:
+                for yy in y:
+                    for xx in x:
+                        zz=.045+.030*np.exp(-((xx/.025)**2+((yy+.012)/.038)**2))-.026*(xx/.10)**2
+                        out.write(f'v {xx} {yy} {zz}\n')
+                for i in range(len(y)-1):
+                    for j in range(len(x)-1):
+                        a=i*len(x)+j+1; b=a+1; c=a+len(x)
+                        out.write(f'f {a} {b} {c+1} {c}\n')
+            k=np.tile([0.,0.,.045],(68,1)); k[36:42]=[-.032,.030,.040]; k[42:48]=[.032,.030,.040]
+            k[8]=[0,-.082,.045]; k[30]=[0,-.014,.073]
+            np.save(tmp/'kpt68.npy',k); Image.new('RGB',(128,128),(185,142,117)).save(tmp/'skin.png')
+            check="""
+import bmesh
+assert body['ch_face_fit_vertices']>100,body['ch_face_status']
+assert body['ch_face_fit_max_m']<=height*.006
+assert body['ch_face_texture']
+assert len(body.data.vertices)==13380 and len(body.data.polygons)==13378
+assert len(body.data.uv_layers)==2
+assert body.data.color_attributes.get('CH_FaceBlend') and body.data.color_attributes.get('CH_FacePreview')
+assert any(im.packed_file for im in bpy.data.images)
+for i,idx in enumerate(ids):
+ q=world[idx]; v=body.data.vertices[i].co
+ assert abs(v.x-q.x)<1e-8 and abs(v.z-q.z)<1e-8
+ if q.z<height*.871: assert (v-q).length<1e-8
+assert any(abs(body.data.vertices[i].co.y-world[idx].y)>1e-5 for i,idx in enumerate(ids))
+bm=bmesh.new();bm.from_mesh(body.data)
+assert all(len(e.link_faces)==2 for e in bm.edges);bm.free()
+assert hair_object and hair_object['ch_hair_style']=='updo' and hair_object.parent==rig
+assert all(abs(sum(g.weight for g in v.groups)-1)<1e-5 for v in hair_object.data.vertices)
+assert '融合成功' in scene['ch_human_result']
+print('CH-FACE-HAIR-QA-OK')
+"""
+            script=tmp/'verify.py';script.write_text(ns['CH_HUMAN_RUNTIME']+'\n'+check)
+            args={'preset':'female','height_cm':168,'hair_style':'updo','motion':'sway','face_obj':str(face),'face_atlas':str(tmp/'skin.png')}
+            r=subprocess.run([blender,'-b','-t','2','--factory-startup','--python-exit-code','1','--python',str(script),'--',str(assets),json.dumps(args)],capture_output=True,text=True,timeout=100)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            self.assertIn('CH-FACE-HAIR-QA-OK',r.stdout)
+            # Bad landmark orientation must leave the original body intact.
+            k[8,1]=.08; np.save(tmp/'kpt68.npy',k)
+            script.write_text(ns['CH_HUMAN_RUNTIME']+"""
+assert not body.get('ch_face_fit_vertices'),body['ch_face_status']
+assert all((body.data.vertices[i].co-world[idx]).length<1e-8 for i,idx in enumerate(ids))
+assert '未融合' in scene['ch_human_result']
+print('CH-FACE-REJECT-OK')
+""")
+            r=subprocess.run([blender,'-b','-t','2','--factory-startup','--python-exit-code','1','--python',str(script),'--',str(assets),json.dumps(args)],capture_output=True,text=True,timeout=100)
+            self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+            self.assertIn('CH-FACE-REJECT-OK',r.stdout)
+
 if __name__=='__main__':unittest.main()
