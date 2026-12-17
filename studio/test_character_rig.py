@@ -65,7 +65,7 @@ rig=bpy.data.objects['CH-Rig']; scene=bpy.context.scene
 assert rig['ch_body_type']=='builtin'
 assert len(rig.data.bones)==19
 parts=[o for o in bpy.context.scene.objects if o.type=='MESH' and o.get('ch_part')]
-assert len(parts)>=10
+assert len(parts)>=6
 for ob in parts:
  assert ob.parent==rig and any(m.type=='ARMATURE' and m.object==rig for m in ob.modifiers),ob.name
  for v in ob.data.vertices:
@@ -93,8 +93,39 @@ torso=next(o for o in parts if o.get('ch_unified_neck'))
 assert torso['ch_part']=='torso_neck'
 assert not any(o['ch_part'] in ('neck','torso') for o in parts)
 connected(torso)
-for v in torso.data.vertices[torso['ch_head_seam_start']:]:
+assert torso.get('ch_continuous_shoulders') and torso['ch_connected_components']==1
+assert not any(o['ch_part'].startswith('arm.') for o in parts)
+assert set(p.material_index for p in torso.data.polygons)=={0,1}
+assert len(torso.data.vertices)>3000
+attrs=torso.data.attributes
+seam=[v for v in torso.data.vertices if attrs['ch_head_seam'].data[v.index].value>.5]
+assert len(seam)>=8
+for v in seam:
  assert len(v.groups)==1 and torso.vertex_groups[v.groups[0].group].name=='head'
+for side in ('L','R'):
+ group=torso.vertex_groups['upper_arm.'+side].index
+ assert any(g.group==group and g.weight>.8 for v in torso.data.vertices for g in v.groups)
+ hand=next(o for o in parts if o['ch_part']=='hand.'+side)
+ assert hand.get('ch_hand_union'); connected(hand)
+# Anatomical topology must be edge-manifold, except the explicit neck boundary on an exact-fit head.
+bm=bmesh.new(); bm.from_mesh(torso.data)
+assert all(len(e.link_faces) in (1,2) for e in bm.edges)
+boundary=sum(e.is_boundary for e in bm.edges)
+if params.get('expect_opening'):
+ assert torso.get('ch_exact_neck_rim'), 'Simple open neck must use the exact fitted rim'
+ assert boundary==len(opening),(boundary,len(opening))
+ rim_ids=[v.index for v in bm.verts if any(e.is_boundary for e in v.link_edges)]
+ # Compare evaluated geometry in two actual animation poses, including head bone parenting.
+ for frame in (1,scene.frame_end//4+1):
+  scene.frame_set(frame); bpy.context.view_layer.update()
+  dg=bpy.context.evaluated_depsgraph_get(); body_eval=torso.evaluated_get(dg); head_eval=objs[0].evaluated_get(dg)
+  head_world=[head_eval.matrix_world @ v.co for v in head_eval.data.vertices]
+  for idx in rim_ids:
+   pos=body_eval.matrix_world @ body_eval.data.vertices[idx].co
+   assert min((pos-v).length for v in head_world)<.0015
+ scene.frame_set(1); bpy.context.view_layer.update()
+else: assert boundary==0,boundary
+bm.free()
 # Each procedural material has a valid Principled shader and a linked microtexture normal.
 for name,kind in [('Body skin estimate','skin'),('Top fabric','cotton'),('Bottom fabric','denim'),('Shoe upper','shoe'),('Shoe rubber sole','rubber'),('Hair','hair')]:
  m=bpy.data.materials[name]; assert m.use_nodes and m['ch_material_kind']==kind
@@ -104,11 +135,6 @@ for o in parts:
  if o['ch_part'].startswith('foot.'):
   assert {m.name for m in o.data.materials}=={'Shoe upper','Shoe rubber sole'}
   assert set(p.material_index for p in o.data.polygons)=={0,1}
- if o['ch_part'].startswith('arm.'):
-  top_kind=params.get('top_style','short_sleeve')
-  if top_kind=='short_sleeve': assert set(p.material_index for p in o.data.polygons)=={0,1}
-  elif top_kind=='long_sleeve': assert o.data.materials[0].name=='Top fabric'
-  else: assert o.data.materials[0].name=='Body skin estimate'
 bottom_kind=params.get('bottom_style','pants')
 if bottom_kind=='pants':
  pants=next(o for o in parts if o['ch_part']=='pants')
@@ -227,7 +253,7 @@ class MotionTests(unittest.TestCase):
                     "--",str(p/"test_head.obj"),"--full-body","--hair=short","--params="+json.dumps(params)],
                     capture_output=True,text=True,timeout=120)
             self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
-            count={"pants":18,"shorts":20,"skirt":21}[bottom]
+            count={"pants":6,"shorts":8,"skirt":9}[bottom]
             self.assertIn(f"CH_RIG_PASS {mode} {count} 19",result.stdout)
     def test_blender_builtin_walk(self): self.run_blender("walk")
     def test_blender_builtin_idle(self): self.run_blender("sway",.55,True)
