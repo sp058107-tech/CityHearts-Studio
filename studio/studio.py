@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageTk, ImageDraw, ImageOps
 from texture import bake
 colors=None; textured=None; jobphoto=None; detector=None
-root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.9'); root.geometry('1200x780'); root.minsize(900,650)
+root=tk.Tk(); root.title('City Hearts AI 立體人物工作室 v0.21.10'); root.geometry('1200x780'); root.minsize(900,650)
 base=Path(__file__).resolve().parent
 mica=tk.StringVar(value=str(Path.home()/'Downloads'/'MICA')); photo=None; mesh=None; vertices=None; faces=None; yaw=0.; pitch=0.; zoom=1.; drag=None; busy=False; events=queue.Queue(); result=None
 bar=ttk.Frame(root,padding=8); bar.pack(fill='x'); ttk.Label(bar,text='MICA 安裝位置').pack(side='left'); ttk.Entry(bar,textvariable=mica).pack(side='left',fill='x',expand=True,padx=8); ttk.Button(bar,text='瀏覽',command=lambda: mica.set(filedialog.askdirectory() or mica.get())).pack(side='left')
@@ -117,10 +117,13 @@ def poll():
     auto_preview_pending=False
     if auto_blender.get() and tools.get('Blender'):
      try:
-      mode={'站立':'sway','原地步行':'walk'}.get(auto_motion.get(),'none')
+      mode={'站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}.get(auto_motion.get(),'none')
+      if mode in ('forward','turn') and appearance.get('base_body_obj'):
+       say('進階動作暫不支援外部人體，改用原地步行'); mode='walk'
       if mode!='none':
        appearance.update(motion_preview=mode,motion_settings=reference_motion_preset(mode),rig_preview=True)
        say('自動人物動作：'+('已學習模板' if appearance['motion_settings']['learned'] else '內建模板'))
+      else: appearance.update(motion_preview='none',motion_settings={})
       eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
      except Exception as e: say('Blender 預覽失敗：'+str(e))
     elif auto_blender.get(): say('未偵測到 Blender，已保留內建模型預覽')
@@ -412,8 +415,54 @@ if '--full-body' in sys.argv:
   bp('thigh.'+label,(leg_x,0,-2.30),(leg_x,0,-3.85),'pelvis')
   bp('shin.'+label,(leg_x,0,-3.85),(leg_x,0,-5.04),'thigh.'+label)
   bp('foot.'+label,(leg_x,0,-5.04),(leg_x,-.38,-5.21),'shin.'+label)
- # Fit a tapered neck to the existing bust boundary rather than adding a sphere.
- rings_mesh('Neck transition',[(-.30,0,0,.32,.29),(-.17,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.14,nx,ny,nrx*.93,nry*.93)],skin)
+ # Some reconstructed heads already include a flared, open neck stump. Fit an actual collar to its boundary rather than exposing a second neck tube.
+ from collections import Counter,defaultdict
+ edge_counts=Counter(tuple(sorted((a,b))) for face in surface_faces for a,b in zip(face,face[1:]+face[:1]))
+ adjacency=defaultdict(list)
+ for (a,b),count in edge_counts.items():
+  if count==1: adjacency[a].append(b); adjacency[b].append(a)
+ visited=set(); opening=None
+ for start in adjacency:
+  if start in visited: continue
+  component=[]; stack=[start]
+  while stack:
+   a=stack.pop()
+   if a in visited: continue
+   visited.add(a); component.append(a); stack.extend(b for b in adjacency[a] if b not in visited)
+  if len(component)<8 or any(len(adjacency[a])!=2 for a in component): continue
+  vs=[surface_verts[a] for a in component]
+  if min(v.z for v in vs)>lo.z+.04*h or max(v.z for v in vs)>lo.z+.23*h: continue
+  if max(v.x for v in vs)-min(v.x for v in vs)<w*.55: continue
+  if opening is not None and len(component)<=len(opening): continue
+  # Follow the single edge loop, preserving its non-planar contour.
+  order=[start]; prev=None; cur=start
+  while True:
+   nxt=next(b for b in adjacency[cur] if b!=prev)
+   if nxt==start: break
+   if nxt in order: break
+   order.append(nxt); prev,cur=cur,nxt
+  if len(order)==len(component): opening=[surface_verts[i].copy() for i in order]
+ if opening and params.get('fit_neck_opening',True):
+  n=len(opening); center=sum(opening,Vector((0,0,0)))/n
+  area=sum((a.x-center.x)*(b.y-center.y)-(a.y-center.y)*(b.x-center.x) for a,b in zip(opening,opening[1:]+opening[:1]))
+  if area<0: opening.reverse()
+  vs=[]; fs=[]
+  for level in range(3):
+   for v in opening:
+    phi=math.atan2(v.y-center.y,v.x-center.x)
+    base=Vector((mid.x+nx*.25*w+.31*w*math.cos(phi),mid.y+ny*.25*w+.28*w*math.sin(phi),lo.z-.26*h))
+    # Top lip overlaps the original open edge slightly without modifying it.
+    tip=center+(v-center)*1.018+Vector((0,0,.018*h))
+    point=base if level==0 else (base.lerp(tip,.66) if level==1 else tip)
+    vs.append(tuple(point))
+  for j in range(2):
+   for i in range(n): fs.append((j*n+i,j*n+(i+1)%n,(j+1)*n+(i+1)%n,(j+1)*n+i))
+  fs.extend([tuple(reversed(range(n))),tuple(range(2*n,3*n))])
+  me=bpy.data.meshes.new('Fitted neck opening collar'); me.from_pydata(vs,[],fs); me.update()
+  ob=bpy.data.objects.new('Fitted neck opening collar',me); bpy.context.collection.objects.link(ob); me.materials.append(top); ob['ch_part']='neck'; ob['ch_neck_opening_fit']=True
+  for poly in me.polygons: poly.use_smooth=True
+ else:
+  rings_mesh('Neck transition',[(-.30,0,0,.32,.29),(-.17,nx*.35,ny*.35,.29,.27),(-.06,nx*.72,ny*.72,nrx,nry),(.04,nx,ny,nrx,nry),(.14,nx,ny,nrx*.93,nry*.93)],skin)
  rings_mesh('Torso',[(-2.15,0,0,.77*hip,.43),(-1.85,0,0,.69*waist,.38),(-1.55,0,0,.65*waist,.35),(-1.2,0,-.03,.79*chest,.45),(-.85,0,-.02,.86*chest,.46),(-.52,0,0,.90*shoulder,.36),(-.40,0,0,.87*shoulder,.32),(-.29,0,0,.62*shoulder,.29),(-.20,nx*.25,ny*.25,.30,.27)],top)
  rings_mesh('Pelvis',[(-2.55,0,0,.61*hip,.34),(-2.35,0,0,.80*hip,.44),(-2.05,0,0,.82*hip,.45),(-1.90,0,0,.73*hip,.41)],bottom)
  for side in (-1,1):
@@ -627,14 +676,14 @@ def motion_keyframes(mode,settings,height):
    v=float(settings.get(key,default))
    return max(lo,min(hi,v)) if math.isfinite(v) else default
   except (ValueError,TypeError): return default
- cycle=int(bounded('cycle',32,24,42)) if mode=='walk' else 72
+ cycle=int(bounded('cycle',32,24,42)) if mode in ('walk','forward') else (80 if mode=='turn' else 72)
  stride=bounded('stride',.24,.12,.40); arms=bounded('arms',.16,0,.32); sway=bounded('sway',.08,0,.12)
  frames=[]
  for i in range(cycle+1):
   phase=2*math.pi*(i%cycle)/cycle
   c=math.cos(phase); t=math.sin(phase); twice=math.sin(2*phase)
   r={}; root_offset=(0.,0.,0.)
-  if mode=='walk':
+  if mode in ('walk','forward'):
    root_offset=(height*.006*t,0.,height*.005*(1-math.cos(2*phase)))
    r['pelvis']=(.012*twice,.055*c,.023*t)
    r['spine']=(-.012*twice,-.035*c,-.016*t)
@@ -648,6 +697,17 @@ def motion_keyframes(mode,settings,height):
     r['upper_arm.'+side]=(-arms*swing,0,0)
     r['forearm.'+side]=(.10+arms*.38*max(0.,-swing),0,0)
     r['hand.'+side]=(.035*swing,0,0)
+  elif mode=='turn':
+   # Turn left toward a new heading, pause briefly through the second footstep, then return.
+   u=i%cycle/cycle
+   yaw=.66*(.5-.5*math.cos(2*math.pi*u))
+   root_offset=(0.,0.,0.)
+   r['pelvis']=(0,yaw,0)
+   r['chest']=(0,.028*math.sin(2*math.pi*u),0)
+   r['head']=(0,.055*math.sin(2*math.pi*u),0)
+   for side,sign in [('L',1),('R',-1)]:
+    r['upper_arm.'+side]=(.05*sign*twice,0,0)
+    r['forearm.'+side]=(.10,0,0)
   else:
    root_offset=(height*.003*t*sway/.12,0.,0.)
    r['pelvis']=(0,0,sway*.18*t)
@@ -657,9 +717,35 @@ def motion_keyframes(mode,settings,height):
    r['head']=(-.012*twice,0,-sway*.28*t)
   frames.append((i+1,root_offset,r))
  return cycle,frames
-if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_preview') in ('sway','walk'):
+def foot_contact(mode,settings,height,cycle,index,side):
+ # Original procedural contact plan: returns (fore-aft offset, lift, yaw, stance, stride extent).
+ import math
+ try: stride=float(settings.get('stride',.24))
+ except (ValueError,TypeError): stride=.24
+ stride=max(.12,min(.40,stride)) if math.isfinite(stride) else .24
+ A=height*.27*stride
+ u=(index%cycle)/cycle
+ def ease(t): return t*t*(3-2*t)
+ if mode in ('walk','forward'):
+  p=(u+(0 if side=='L' else .5))%1
+  if p<.5: return A*(4*p-1),0.,0.,True,A
+  v=2*p-1
+  # Cubic with matching endpoint velocity; swing foot lifts with zero contact velocity in Z.
+  y=A*(8*v**3-12*v*v+2*v+1)
+  return y,height*.038*math.sin(math.pi*v)**2,0.,False,A
+ if mode=='turn':
+  step=int(u*4); t=u*4-step
+  active='L' if step%2==0 else 'R'
+  if side==active:
+   angle=.66*(ease(t) if step<2 else 1-ease(t))
+   return 0.,height*.025*math.sin(math.pi*t)**2,angle,False,A
+  angle=.66 if (side=='L' and step==1) or (side=='R' and step==2) else 0.
+  return 0.,0.,angle,True,A
+ return 0.,0.,0.,True,A
+if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_preview') in ('sway','walk','forward','turn'):
  scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1
- cycle,frames=motion_keyframes(params['motion_preview'],params.get('motion_settings',{}),hi.z-lo.z)
+ mode=params['motion_preview']; settings=params.get('motion_settings',{})
+ cycle,frames=motion_keyframes(mode,settings,hi.z-lo.z)
  scene.frame_end=cycle
  # Closing pose keyed at cycle+1 but omitted from playback, eliminating duplicate frame.
  pelvis=rig.pose.bones.get('pelvis')
@@ -669,9 +755,80 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
    pelvis.keyframe_insert(data_path='location',frame=frame)
   for name,rot in rots.items():
    pb=rig.pose.bones.get(name)
-   if pb:
+   if pb and (external or not name.startswith(('thigh.','shin.','foot.'))):
     pb.rotation_mode='XYZ'; pb.rotation_euler=rot; pb.keyframe_insert(data_path='rotation_euler',frame=frame)
- # Ground the lowest evaluated shoe at each sampled frame. This corrects vertical float, not horizontal foot sliding.
+ # Bake analytical two-bone contact IK on the built-in rig. The 19-bone hierarchy remains export-friendly.
+ if not external and pelvis:
+  from mathutils import Quaternion
+  inv=pelvis.bone.matrix_local.to_3x3().inverted()
+  legs={s:tuple(rig.pose.bones[n+'.'+s] for n in ('thigh','shin','foot')) for s in ('L','R')}
+  previous={}
+  max_contact_error=0.
+  def aim(pb,target):
+   current=pb.tail-pb.head; desired=target-pb.head
+   if current.length<1e-8 or desired.length<1e-8: return
+   delta=current.rotation_difference(desired).to_matrix().to_4x4()
+   at=pb.head.copy()
+   pb.matrix=Matrix.Translation(at) @ delta @ Matrix.Translation(-at) @ pb.matrix
+   bpy.context.view_layer.update()
+  def key_rotation(pb,frame):
+   q=pb.rotation_quaternion.copy()
+   if pb.name in previous and q.dot(previous[pb.name])<0: q.negate()
+   pb.rotation_quaternion=q; previous[pb.name]=q.copy()
+   pb.keyframe_insert(data_path='rotation_quaternion',frame=frame)
+  for trio in legs.values():
+   for pb in trio: pb.rotation_mode='QUATERNION'
+  for frame,offset,_ in frames:
+   scene.frame_set(frame)
+   # Solve every frame from the same rest roll instead of accumulating twist.
+   for trio in legs.values():
+    for pb in trio: pb.rotation_quaternion=(1,0,0,0)
+   bpy.context.view_layer.update()
+   targets={}; lower=0.
+   for side,(thigh,shin,foot) in legs.items():
+    back,lift,yaw,stance,A=foot_contact(mode,settings,H,cycle,frame-1,side)
+    yawrot=Quaternion((0,0,1),yaw)
+    center=Vector((X,Y,0))
+    anchor=foot.bone.head_local.copy()
+    target=center+yawrot@(anchor-center)+Vector((0,back,lift))
+    targets[side]=(target,yawrot,stance)
+    delta=target-thigh.head
+    reach=thigh.bone.length+shin.bone.length-H*.004
+    vertical=math.sqrt(max(0.,reach*reach-delta.x*delta.x-delta.y*delta.y))
+    lower=max(lower,-delta.z-vertical)
+   # A modest knee bend keeps the foot targets reachable even at long strides.
+   pelvis.location-=inv @ Vector((0,0,min(H*.12,lower+H*.006)))
+   pelvis.keyframe_insert(data_path='location',frame=frame)
+   bpy.context.view_layer.update()
+   for side,(thigh,shin,foot) in legs.items():
+    target,yawrot,stance=targets[side]
+    hip=thigh.head.copy(); d=target-hip
+    l1=thigh.bone.length; l2=shin.bone.length
+    length=max(abs(l1-l2)+1e-6,min(l1+l2-1e-6,d.length))
+    axis=d.normalized()
+    # Forward knee direction follows the turn heading, not sideways.
+    bend=yawrot @ Vector((0,-1,0)); bend-=axis*bend.dot(axis)
+    if bend.length<1e-6: bend=Vector((1,0,0))-axis*axis.x
+    bend.normalize()
+    along=(l1*l1-l2*l2+length*length)/(2*length)
+    knee=hip+axis*along+bend*math.sqrt(max(0.,l1*l1-along*along))
+    aim(thigh,knee)
+    aim(shin,hip+axis*length)
+    # Preserve a level rigid shoe during contact; yaw changes during the lifted turn step.
+    foot.matrix=Matrix.Translation(shin.tail) @ (yawrot.to_matrix() @ foot.bone.matrix_local.to_3x3()).to_4x4()
+    bpy.context.view_layer.update()
+    for pb in (thigh,shin,foot): key_rotation(pb,frame)
+    if stance: max_contact_error=max(max_contact_error,(foot.head-target).length)
+  rig['ch_contact_ik']=True
+  rig['ch_contact_error_m']=max_contact_error
+  if mode in ('walk','forward'):
+   A=foot_contact(mode,settings,H,cycle,0,'L')[4]
+   rig['ch_walk_speed_mps']=4*A*scene.render.fps/cycle
+   if mode=='forward':
+    for frame,_,_ in frames:
+     rig.location=(0,-4*A*(frame-1)/cycle,0)
+     rig.keyframe_insert(data_path='location',frame=frame)
+ # Ground the evaluated soles to correct residual numerical error; external bodies keep their original animation.
  if not external and pelvis:
   shoes=[o for o in rig_body if o.get('ch_part','').startswith('foot.')]
   if shoes:
@@ -686,10 +843,18 @@ if '--full-body' in sys.argv and 'rig' in locals() and params.get('motion_previe
    rig['ch_ground_corrected']=True
  action=rig.animation_data.action if rig.animation_data else None
  if action:
-  action.name='CH Seamless Walk' if params['motion_preview']=='walk' else 'CH Seamless Idle'
-  for curve in getattr(action,'fcurves',()):
+  action.name={'walk':'CH Contact Walk','forward':'CH Forward Single Cycle','turn':'CH Step Turn','sway':'CH Contact Idle'}[mode]
+  curves=list(getattr(action,'fcurves',()))
+  if not curves:
+   # Blender 4.4+ layered actions, including Blender 5.x.
+   for layer in getattr(action,'layers',()):
+    for strip in layer.strips:
+     for bag in getattr(strip,'channelbags',()): curves.extend(bag.fcurves)
+  for curve in curves:
    for k in curve.keyframe_points: k.interpolation='LINEAR'
-   curve.modifiers.new('CYCLES')
+   if mode!='forward': curve.modifiers.new('CYCLES')
+  scene['ch_motion_preview']=mode
+  if mode=='forward': scene.frame_end=cycle+1
  scene.frame_set(1)
  def start_motion():
   for window in bpy.context.window_manager.windows:
@@ -712,7 +877,7 @@ for screen in bpy.data.screens:
    sp=area.spaces.active; sp.shading.type='SOLID'; sp.shading.color_type='TEXTURE'; sp.clip_start=.001; sp.clip_end=100; sp.region_3d.view_location=mid; sp.region_3d.view_distance=max(h*1.6,.1); sp.region_3d.view_rotation=Quaternion((1,0,0),1.57079632679); sp.region_3d.view_perspective='ORTHO'
 """,encoding='utf-8')
  subprocess.Popen([str(exe),'--factory-startup','--python',str(script),'--',str(model)]+(['--brows'] if brows else [])+(['--hair='+hairstyle] if hairstyle else [])+(['--haircolor='+appearance['hair_color'][1:]] if hairstyle and appearance.get('hair_color') else [])+(['--skincolor='+appearance['skin_color'][1:]] if hairstyle and appearance.get('skin_color') and not preserve_texture else [])+(['--full-body'] if full_body else [])+['--params='+json.dumps(appearance)])
- say('獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
+ say('已啟動完整人物預覽，可在 Blender 另存 blend；人體仍是程序化原型。' if full_body else '獨立眼球原型：位置為估算，請在 Blender 手動調整並另存 blend')
 def gpu_preview():
  if busy or mesh is None: messagebox.showinfo('提示','請先完成模型生成'); return
  exe=tools.get('Blender')
@@ -848,7 +1013,9 @@ for screen in bpy.data.screens:
  ttk.Button(controls,text='使用內建實驗人體',command=lambda:appearance.pop('base_body_obj',None)).pack(pady=4)
  ttk.Label(controls,text='人體方向及頸部：自動估算').pack(pady=5)
  def preview_character(mode='none'):
-  play=mode in ('sway','walk')
+  play=mode in ('sway','walk','forward','turn')
+  if mode in ('forward','turn') and appearance.get('base_body_obj'):
+   messagebox.showinfo('動作預覽','前進步行與轉身目前只支援內建人體。請先切換為內建實驗人體。',parent=win); return
   appearance['motion_preview']=mode
   appearance['motion_settings']=reference_motion_preset(mode) if play else {}
   appearance['rig_preview']=bool(play or rig_enabled.get())
@@ -861,10 +1028,14 @@ for screen in bpy.data.screens:
  ttk.Checkbutton(controls,text='啟用人物骨架（內建／外部人體）',variable=rig_enabled,command=lambda:appearance.update(rig_preview=rig_enabled.get())).pack()
  show_rig=tk.BooleanVar(value=appearance.get('show_rig',False))
  ttk.Checkbutton(controls,text='顯示骨架（預覽）',variable=show_rig,command=lambda:appearance.update(show_rig=show_rig.get())).pack()
+ fit_neck=tk.BooleanVar(value=appearance.get('fit_neck_opening',True))
+ ttk.Checkbutton(controls,text='自動適應開放頸口（合適時高領）',variable=fit_neck,command=lambda:appearance.update(fit_neck_opening=fit_neck.get())).pack()
  ttk.Label(controls,text='預設隱藏骨架，可在 Blender 大綱視窗重新顯示。',wraplength=270).pack(pady=2)
  ttk.Button(controls,text='套用比例並預覽完整人物',command=preview_character).pack(pady=4)
  ttk.Button(controls,text='站立動畫（Blender）',command=lambda:preview_character('sway')).pack(pady=4)
  ttk.Button(controls,text='步行動畫（Blender，原地）',command=lambda:preview_character('walk')).pack(pady=4)
+ ttk.Button(controls,text='前進步行（內建人體，單循環）',command=lambda:preview_character('forward')).pack(pady=4)
+ ttk.Button(controls,text='轉身動畫（內建人體）',command=lambda:preview_character('turn')).pack(pady=4)
  ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
 appearance={}
 def analyze_photo(automatic=False,generate=False):
@@ -1504,8 +1675,10 @@ def reference_motion_analysis(topic,value):
 
 def reference_motion_preset(mode):
  """Map learned qualitative labels to conservative procedural animation presets (not motion capture)."""
- topic='步行動作' if mode=='walk' else '站立動作'
- q='human walking filetype:video' if mode=='walk' else 'human standing motion filetype:video'
+ if mode=='turn': return {'learned':False,'cycle':80,'stride':.24,'arms':.16,'sway':.08}
+ walking=mode in ('walk','forward')
+ topic='步行動作' if walking else '站立動作'
+ q='human walking filetype:video' if walking else 'human standing motion filetype:video'
  try: record=ReferenceMemory().get(topic,q)
  except Exception: record=None
  a=record['analysis'] if record and record['kind']=='motion' else {}
@@ -1608,7 +1781,7 @@ def reference_thumbnail(item):
  import io, urllib.request
  url=item.get('thumbnail') or item.get('asset_url','')
  if not reference_https(url,'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)','Accept':'image/jpeg,image/png,image/webp'})
  limit=4*1024*1024
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'upload.wikimedia.org'): raise ValueError('無效的圖片來源')
@@ -1633,7 +1806,7 @@ def reference_resolve_video(item):
  path=unquote(urlsplit(source).path)
  if not path.startswith('/wiki/File:') or len(path)>1024: raise ValueError('無法辨識 Commons 影片頁面')
  params={'action':'query','titles':path[len('/wiki/'):],'prop':'imageinfo','iiprop':'url|mime|extmetadata','iiextmetadatafilter':'LicenseShortName','format':'json'}
- req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)'})
+ req=urllib.request.Request('https://commons.wikimedia.org/w/api.php?'+urlencode(params),headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)'})
  with reference_opener().open(req,timeout=12) as r:
   if not reference_https(r.geturl(),'commons.wikimedia.org'): raise ValueError('無效的 Commons 回應')
   raw=r.read(1024*1024+1)
@@ -1685,7 +1858,7 @@ def reference_video_bytes(item,cancel):
  formats={'video/webm':'matroska','video/mp4':'mov','video/ogg':'ogg','application/ogg':'ogg'}
  if not reference_https(url,'upload.wikimedia.org') or mime not in formats: raise ValueError('不支援的影片來源或格式')
  limit=16*1024*1024
- req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.9 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
+ req=urllib.request.Request(url,headers={'User-Agent':'CityHearts-Reference/0.21.10 (https://github.com/sp058107-tech/CityHearts-Studio)','Range':'bytes=0-'+str(limit-1),'Accept':'video/webm,video/mp4,video/ogg,application/ogg'})
  chunks=[]; size=0; end=time.monotonic()+35
  if cancel.is_set(): raise RuntimeError('已取消')
  with reference_opener().open(req,timeout=10) as r:
@@ -2005,6 +2178,59 @@ def reference_center():
 ttk.Button(left,text='CH-Reference 資源中心',command=reference_center).pack(fill='x',pady=2)
 ttk.Button(left,text='AI 經驗庫',command=lambda:reference_memory_center()).pack(fill='x',pady=2)
 
+# Public store-feature summaries are design knowledge, not analyzed images, animations, or licensed game assets.
+def design_reference_records(topic=None):
+ records=(
+  ('人體與外觀','She Will Punish Them','https://store.steampowered.com/app/1213740/','五官外觀與皮膚細節可調','保留原始臉部 UV，使用原創形態鍵與連續人體拓撲。'),
+  ('人體與外觀','CUSTOM ORDER MAID 3D2','https://store.steampowered.com/app/1097580/','角色編輯及造型選擇','將髮型、衣服、體型設定與骨架分離，保存可互換的原創預設。'),
+  ('動畫與動作','CUSTOM ORDER MAID 3D2','https://store.steampowered.com/app/1097580/','角色動作與舞蹈','一般動作採用接觸 IK、共用骨架與循環驗證，不複製其動作。'),
+  ('動畫與動作','VR Kanojo','https://store.steampowered.com/app/751440/','近距離第一人稱互動','原創角色注視目標、頭部轉向、表情與動作過渡。'),
+  ('NPC與關係','House Party','https://store.steampowered.com/app/611790/','對話選擇、NPC反應與關係變化','獨立保存角色個性、記憶、信任、物件事件與玩家選擇。'),
+  ('NPC與關係','AI Shoujo','https://store.steampowered.com/app/1250650/','角色自訂與自主生活模擬','外觀與人物行為資料分離；由排程、需求及個性決定一般活動。'),
+  ('NPC與關係','SamabakeScramble','https://store.steampowered.com/app/3443620/','城鎮角色互動及人際關係發展','使用原創 NPC 關係圖與角色生活事件。'),
+  ('場景與探索','TOGETHER BnB','https://store.steampowered.com/app/1239020/','第一人稱 3D 住宅探索','建立原創台灣住宅、街道和室內物品互動。'),
+  ('場景與探索','Wild Life','https://store.steampowered.com/app/1032980/','公開公告規劃開放世界及獨立沙盒（未上市驗證）','將原創場景編輯工具及遊戲模式分開。'),
+  ('角色預設','3D Custom Lady Maker','https://store.steampowered.com/app/985760/','角色預設儲存及載入','用版本化設定檔儲存通用外觀，避免與模型或動畫強耦合。'),
+ )
+ return [dict(topic=t,title=name,source_url=url,observation=obs,design=design,observed_on='2026-12-17')
+         for t,name,url,obs,design in records if topic is None or t==topic]
+
+def design_reference_center():
+ win=tk.Toplevel(root); win.title('Steam 3D 遊戲｜設計參考經驗'); win.geometry('860x540'); win.minsize(540,380)
+ win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
+ ttk.Label(win,text='通用設計參考，離線重用。非遊戲素材、非已分析影片，亦非訓練模型權重。',wraplength=790).pack(anchor='w',padx=12,pady=8)
+ categories=list(dict.fromkeys(r['topic'] for r in design_reference_records()))
+ category=tk.StringVar(value='全部')
+ combo=ttk.Combobox(win,textvariable=category,values=['全部']+categories,state='readonly'); combo.pack(fill='x',padx=12,pady=4)
+ tree=ttk.Treeview(win,columns=('topic','title','obs'),show='headings',height=10)
+ for key,label,width in [('topic','類別',120),('title','參考作品',200),('obs','公開功能摘要',360)]:
+  tree.heading(key,text=label); tree.column(key,width=width,minwidth=85)
+ tree.pack(fill='both',expand=True,padx=12,pady=4)
+ detail=tk.Text(win,height=5,wrap='word',state='disabled'); detail.pack(fill='both',expand=True,padx=12,pady=4)
+ records=[]
+ def current():
+  ids=tree.selection()
+  return records[int(ids[0])] if ids and int(ids[0])<len(records) else None
+ def choose(*_):
+  r=current(); text=(r['design']+'\n\n資料日期：'+r['observed_on']+'\n'+r['source_url']) if r else ''
+  detail.configure(state='normal'); detail.delete('1.0','end'); detail.insert('1.0',text); detail.configure(state='disabled')
+ def refresh(*_):
+  records[:]=design_reference_records(None if category.get()=='全部' else category.get())
+  tree.delete(*tree.get_children())
+  for i,r in enumerate(records): tree.insert('','end',iid=str(i),values=(r['topic'],r['title'],r['observation']))
+  if records: tree.selection_set('0')
+  choose()
+ def open_source():
+  r=current()
+  if r:
+   import webbrowser
+   webbrowser.open(r['source_url'])
+ tree.bind('<<TreeviewSelect>>',choose); combo.bind('<<ComboboxSelected>>',refresh)
+ row=ttk.Frame(win); row.pack(pady=6)
+ ttk.Button(row,text='開啟公開來源（需連網）',command=open_source).pack(side='left',padx=4)
+ ttk.Button(row,text='關閉（ESC）',command=win.destroy).pack(side='left',padx=4)
+ refresh()
+
 def reference_memory_center():
  win=tk.Toplevel(root); win.title('AI 經驗庫'); win.geometry('810x540')
  win.bind('<Escape>',lambda e:(win.destroy(),'break')[1])
@@ -2052,6 +2278,7 @@ def reference_memory_center():
  tree.bind('<<TreeviewSelect>>',display)
  buttons=ttk.Frame(win); buttons.pack(pady=5)
  ttk.Button(buttons,text='重新整理',command=refresh).pack(side='left',padx=4)
+ ttk.Button(buttons,text='Steam 設計參考',command=design_reference_center).pack(side='left',padx=4)
  ttk.Button(buttons,text='忘記選定經驗',command=forget).pack(side='left',padx=4)
  ttk.Button(buttons,text='清除全部經驗',command=lambda:forget(True)).pack(side='left',padx=4)
  ttk.Button(buttons,text='關閉（ESC）',command=win.destroy).pack(side='left',padx=4)
@@ -2174,7 +2401,7 @@ auto_blender=tk.BooleanVar(value=True)
 ttk.Checkbutton(left,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(fill='x',pady=2)
 auto_motion=tk.StringVar(value='不播放')
 ttk.Label(left,text='生成後動作（選填）').pack(fill='x')
-ttk.Combobox(left,textvariable=auto_motion,values=['不播放','站立','原地步行'],state='readonly').pack(fill='x',pady=2)
+ttk.Combobox(left,textvariable=auto_motion,values=['不播放','站立','原地步行','前進步行','轉身'],state='readonly').pack(fill='x',pady=2)
 
 ttk.Button(bar,text='人物體型',command=body_editor).pack(side='right',padx=5)
 hair_style=tk.StringVar(value='短髮')
