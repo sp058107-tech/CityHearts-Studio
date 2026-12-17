@@ -382,6 +382,324 @@ def managed_blender_preview(exe,script,args):
   elif state=='closed': say('Blender 預覽已關閉；下次預覽會重新啟動。')
  root.after(450,wait_result)
 
+# CH-Human: only approved CC0 geometry, adult morphology, skeleton and weights.
+# Assets are fetched on the first explicit template preview and hashed before use.
+# User photos and source face models are never sent to this asset endpoint.
+CH_HUMAN_COMMIT='a8bc2d54ff0ac92e78ff71431b1023eda42bf482'
+CH_HUMAN_RAW='https://raw.githubusercontent.com/makehumancommunity/makehuman/'+CH_HUMAN_COMMIT+'/makehuman/data/'
+CH_HUMAN_SOURCES={
+ 'base.obj':('3dobjs/base.obj','d26635e9326e3cca30778fd7b9c00062b03cce09'),
+ 'african-female-young.target':('targets/macrodetails/african-female-young.target','a7d2b130667cc81ecd1ca0598da9be27bec1864a'),
+ 'asian-female-young.target':('targets/macrodetails/asian-female-young.target','f862c96add11c31ab1ca75c69e1c67ae5e0e3d5f'),
+ 'caucasian-female-young.target':('targets/macrodetails/caucasian-female-young.target','9d1f0cbeedc9a6a51abe33f1ebb5fa7c5a7edbf1'),
+ 'african-male-young.target':('targets/macrodetails/african-male-young.target','dd5743e48700267d76596f575bf17b4b5cc3b3e0'),
+ 'asian-male-young.target':('targets/macrodetails/asian-male-young.target','8cd3ef3e9ddb06ee2d166f75f9ac10871251f938'),
+ 'caucasian-male-young.target':('targets/macrodetails/caucasian-male-young.target','c3b82f92c5ced85599199cd184b0faf3b3fc6881'),
+ 'default.mhskel':('rigs/default.mhskel','b02cbecae00143856410d7561adf006d83bf9b3e'),
+ 'default_weights.mhw':('rigs/default_weights.mhw','66185806afacf87749be8e5cf6dbf66496b2a6b0'),
+}
+def human_blob_sha(data):
+ import hashlib
+ return hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()
+
+def prepare_human_assets(cache,preset,progress=lambda *_:None,fetch=None):
+ import urllib.request
+ import tempfile
+ if preset not in ('male','female'): raise ValueError('未知的成年人體預設')
+ cache=Path(cache); cache.mkdir(parents=True,exist_ok=True)
+ # Fetch only the selected shape, plus common geometry, rig and weights.
+ required=['base.obj','default.mhskel','default_weights.mhw']+[p+'-'+preset+'-young.target' for p in ('african','asian','caucasian')]
+ def request(url):
+  req=urllib.request.Request(url,headers={'User-Agent':'CityHeartsStudio/CH-Human'})
+  with urllib.request.urlopen(req,timeout=45) as r:
+   if r.geturl()!=url: raise ValueError('母模來源重新導向，已停止取得')
+   return r.read(4*1024*1024+1)
+ get=fetch or request
+ for i,name in enumerate(required,1):
+  rel,expected=CH_HUMAN_SOURCES[name]; path=cache/name
+  data=path.read_bytes() if path.is_file() and path.stat().st_size<=4*1024*1024 else b''
+  if human_blob_sha(data)==expected: progress(i,len(required),'使用本機快取：'+name); continue
+  progress(i,len(required),'首次取得官方 CC0 資產：'+name)
+  data=get(CH_HUMAN_RAW+rel)
+  if not isinstance(data,bytes) or len(data)>4*1024*1024 or human_blob_sha(data)!=expected: raise ValueError('檔案驗證失敗：'+name)
+  tmp=None
+  try:
+   with tempfile.NamedTemporaryFile(dir=cache,prefix='.asset-',delete=False) as f:
+    tmp=Path(f.name); f.write(data)
+   tmp.replace(path)
+  finally:
+   if tmp is not None and tmp.exists(): tmp.unlink()
+ (cache/'SOURCE.txt').write_text('MakeHuman core assets: CC0 1.0 Universal\nhttps://www.makehumancommunity.org/about/license.html\nhttps://github.com/makehumancommunity/makehuman/tree/'+CH_HUMAN_COMMIT+'/makehuman/data\nOnly geometry/morph targets/rig/weights. No MakeHuman program code; no photographs.\n',encoding='utf-8')
+ return cache
+
+def preview_human_template(preset,settings):
+ global busy
+ if busy: messagebox.showinfo('提示','請等待目前的工作完成'); return
+ exe=tools.get('Blender')
+ if not exe: messagebox.showwarning('提示','請先偵測 Blender'); return
+ if preset not in ('male','female'): return
+ busy=True; resultbox=queue.Queue()
+ config=dict(settings,preset=preset)
+ cache=base/'assets'/'CH-Human'/CH_HUMAN_COMMIT[:12]
+ status.set('CH-Human：準備共用人體母模')
+ say('CH-Human：首次只取得經 SHA 驗證的 CC0 網格、變形及骨架資料；不下載參考圖片。')
+ def work():
+  try:
+   folder=prepare_human_assets(cache,preset,lambda i,n,msg:resultbox.put(('progress',f'{i}/{n} {msg}')))
+   resultbox.put(('done',folder))
+  except Exception as e: resultbox.put(('error',str(e)))
+ def poll_human():
+  global busy
+  try: kind,value=resultbox.get_nowait()
+  except queue.Empty: root.after(150,poll_human); return
+  if kind=='progress':
+   status.set(value); say(value); root.after(20,poll_human); return
+  busy=False
+  if kind=='error':
+   status.set('CH-Human 母模準備失敗'); say(value)
+   messagebox.showerror('CH-Human 母模準備失敗',value+'\n已驗證的檔案會保留，下次可直接續用。'); return
+  try:
+   script=base/'ch_human_preview_runtime.py'
+   script.write_text(CH_HUMAN_RUNTIME,encoding='utf-8')
+   managed_blender_preview(exe,script,[str(value),json.dumps(config)])
+   status.set('CH-Human 母模：已送出預覽')
+   say('使用完整母模、官方骨架及獨立測試服裝；尚未融合照片人臉、髮型或精製衣服。')
+  except Exception as e:
+   status.set('CH-Human 預覽失敗'); messagebox.showerror('CH-Human 預覽失敗',str(e))
+ threading.Thread(target=work,daemon=True).start(); root.after(150,poll_human)
+
+CH_HUMAN_RUNTIME=r'''import bpy, sys, json, math
+from pathlib import Path
+from collections import defaultdict, Counter
+import numpy as np
+from mathutils import Vector, Quaternion
+
+bpy.ops.object.select_all(action='SELECT'); bpy.ops.object.delete(use_global=False)
+args=sys.argv[sys.argv.index('--')+1:]
+source=Path(args[0]); params=json.loads(args[1])
+gender=params.get('preset','female')
+if gender not in ('female','male'): raise ValueError('Unknown adult template')
+try: height=float(params.get('height_cm',165))/100
+except (TypeError,ValueError): height=1.65
+if not math.isfinite(height): height=1.65
+height=max(1.4,min(2.,height))
+# Only the visible core body, eyes, and the independent training-clothing helper
+# are imported. Joint markers and other hidden modeling helpers never render.
+positions=[]; uvs=[]; groups=defaultdict(list); group=''
+for line in (source/'base.obj').read_text(encoding='utf-8').splitlines():
+ fields=line.split()
+ if not fields: continue
+ kind=fields[0]
+ if kind=='v': positions.append([float(v) for v in fields[1:4]])
+ elif kind=='vt': uvs.append([float(v) for v in fields[1:3]])
+ elif kind=='g': group=fields[1]
+ elif kind=='f':
+  groups[group].append(tuple(tuple(int(k)-1 for k in part.split('/')[:2]) for part in fields[1:]))
+vertices=np.array(positions,dtype=np.float64)
+if len(vertices)!=19158 or len(groups['body'])!=13378: raise ValueError('Unexpected source topology')
+deltas=[]
+for variant in ('african','asian','caucasian'):
+ offset=np.zeros_like(vertices)
+ for line in (source/(variant+'-'+gender+'-young.target')).read_text(encoding='utf-8').splitlines():
+  fields=line.split()
+  if not fields or fields[0].startswith('#'): continue
+  idx=int(fields[0])
+  if not 0<=idx<len(vertices) or len(fields)!=4: raise ValueError('Invalid morphology target')
+  offset[idx]=[float(x) for x in fields[1:]]
+ deltas.append(offset)
+vertices+=np.mean(deltas,axis=0)
+body_ids=sorted({i for f in groups['body'] for i,_ in f})
+lo,hi=vertices[body_ids].min(axis=0),vertices[body_ids].max(axis=0)
+scale=height/(hi[1]-lo[1])
+vertices=(vertices-[(lo[0]+hi[0])/2,lo[1],(lo[2]+hi[2])/2])*scale
+# Bounded shape controls, normalized to the template. Move the same coordinates
+# for skin, clothing and joint markers; no rescaling of disconnected parts.
+def number(key,default):
+ try:
+  x=float(params.get(key,default))
+  return x if math.isfinite(x) else default
+ except (TypeError,ValueError): return default
+z=vertices[:,1]/height
+x=vertices[:,0]/height
+central=np.clip((.33-np.abs(x))/.16,0,1)
+width=np.ones(len(vertices))
+for key,ref,center,radius in [('shoulder_cm',40,.81,.064),('chest_cm',34,.72,.077),('waist_cm',28,.61,.065),('hip_cm',36,.51,.075)]:
+ ratio=max(.78,min(1.25,number(key,ref)/ref))
+ width+=(ratio-1)*np.exp(-((z-center)/radius)**2)*central
+vertices[:,0]*=width
+# Leg-length proportion changes the shared coordinates with a continuous piecewise map.
+delta=max(-.055,min(.055,number('leg_ratio',.47)-.47))
+pivot=.52
+vertices[:,1]=height*np.where(z<=pivot,z*(pivot+delta)/pivot,
+ (pivot+delta)+(z-pivot)*(1-pivot-delta)/(1-pivot))
+if not np.isfinite(vertices).all(): raise ValueError('Invalid body coordinates')
+world=[Vector((x,-z,y)) for x,y,z in vertices]
+rigdata=json.loads((source/'default.mhskel').read_text(encoding='utf-8'))
+weightdata=json.loads((source/'default_weights.mhw').read_text(encoding='utf-8'))['weights']
+if len(rigdata['bones'])!=163: raise ValueError('Invalid rig')
+weights=defaultdict(dict)
+for name,pairs in weightdata.items():
+ if name not in rigdata['bones']: raise ValueError('Unknown bone weight')
+ for idx,weight in pairs:
+  if not 0<=idx<len(world) or not math.isfinite(weight) or weight<0: raise ValueError('Invalid vertex weight')
+  if weight>0: weights[idx][name]=weight
+def material(name,color,rough=.65):
+ m=bpy.data.materials.new(name); m.diffuse_color=(*color,1); m.use_nodes=True
+ node=m.node_tree.nodes.get('Principled BSDF')
+ node.inputs['Base Color'].default_value=(*color,1); node.inputs['Roughness'].default_value=rough
+ return m
+def color(key,fallback):
+ try:
+  s=params.get(key)
+  if not isinstance(s,str) or len(s)!=7 or s[0]!='#': return fallback
+  def linear(v): return v/12.92 if v<=.04045 else ((v+.055)/1.055)**2.4
+  return tuple(linear(int(s[i:i+2],16)/255) for i in (1,3,5))
+ except (ValueError,TypeError): return fallback
+skin=material('CH Skin (neutral preview)',color('skin_color',(.48,.32,.24)),.55)
+top=material('CH Training clothing - top',color('top_color',(.16,.26,.35)))
+bottom=material('CH Training clothing - bottom',color('bottom_color',(.065,.09,.13)))
+white=material('CH Eye sclera',(.8,.8,.77),.26)
+iris=material('CH Iris',color('iris_color',(.09,.046,.02)),.28)
+pupil=material('CH Pupil',(.008,.008,.008),.26)
+def make_mesh(name,face_data,materials):
+ ids=sorted({v for f in face_data for v,_ in f}); mapping={v:i for i,v in enumerate(ids)}
+ mesh=bpy.data.meshes.new(name); mesh.from_pydata([world[v] for v in ids],[],[[mapping[v] for v,_ in f] for f in face_data]); mesh.update()
+ uv=mesh.uv_layers.new(name='CH UV')
+ for p,f in zip(mesh.polygons,face_data):
+  p.use_smooth=True
+  for li,(_,t) in zip(p.loop_indices,f): uv.data[li].uv=uvs[t]
+ ob=bpy.data.objects.new(name,mesh); bpy.context.collection.objects.link(ob)
+ for mat in materials: mesh.materials.append(mat)
+ ob['ch_source_indices']=len(ids)
+ ob['ch_source']='MakeHuman CC0 core asset'
+ return ob,ids
+# Separate editable clothes; the original body remains unchanged and contiguous.
+body,ids=make_mesh('CH-Human Body',groups['body'],[skin]); body['ch_continuous_body']=True
+def collar_face(face):
+ center=sum((world[v] for v,_ in face),Vector())/len(face)
+ # Open the helper suit at the neck without deleting shoulder fabric.
+ # The mouth of the neckline is a bounded central cut, not a skin mesh cut.
+ x=abs(center.x)/height
+ return not (x<.105 and center.z/height>.817+.025*min(1,x/.105))
+outfit,clothids=make_mesh('CH Training Outfit',[f for f in groups['helper-tights'] if collar_face(f)],[top,bottom])
+outfit['ch_independent_clothing']=True
+# Smooth the trimmed neckline in a few local passes; leave the skin, UV
+# topology and weighting untouched. A single material avoids a jagged waist
+# color boundary on this one-piece training garment.
+edges=Counter(tuple(sorted((a,b))) for p in outfit.data.polygons for a,b in zip(p.vertices,list(p.vertices[1:])+[p.vertices[0]]))
+border=defaultdict(set)
+for (a,b),count in edges.items():
+ if count==1: border[a].add(b); border[b].add(a)
+collar_ids=[i for i,n in border.items() if len(n)==2 and abs(outfit.data.vertices[i].co.x)<height*.14 and outfit.data.vertices[i].co.z>height*.78]
+for _ in range(4):
+ updates={i:outfit.data.vertices[i].co.lerp(sum((outfit.data.vertices[j].co for j in border[i]),Vector())/2,.49) for i in collar_ids}
+ for i,co in updates.items(): outfit.data.vertices[i].co=co
+outfit.data.update()
+# The helper suit follows the exact same shape coordinate mapping. Offset its
+# outward normals slightly to improve the visual clearance of the preview.
+from mathutils.bvhtree import BVHTree
+skin_bvh=BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],[tuple(p.vertices) for p in body.data.polygons])
+for v in outfit.data.vertices:
+ v.co+=v.normal*(.009 if v.index in collar_ids else .0035)
+ if v.co.z>height*.78 and abs(v.co.x)<height*.15:
+  q,n,_,d=skin_bvh.find_nearest(v.co)
+  if q is not None and d<.04:
+   clearance=(v.co-q).dot(n)
+   if clearance<.009: v.co+=n*(.009-clearance)
+outfit.data.update()
+clothing=outfit.modifiers.new('CH Cloth thickness','SOLIDIFY'); clothing.thickness=.0015; clothing.offset=1
+eyeobjects=[]
+for side in ('l','r'):
+ ob,ei=make_mesh('CH Eye '+side.upper(),groups['helper-'+side+'-eye'],[white,iris,pupil])
+ # The eye helper geometry has a forward-facing cap. Paint simple neutral iris
+ # and pupil regions based on eye-sphere center, not a guessed second eyeball.
+ points=[v.co for v in ob.data.vertices]; center=sum(points,Vector())/len(points)
+ radius=max((p-center).length for p in points)
+ for poly in ob.data.polygons:
+  q=poly.center-center
+  if q.y<0:
+   r=math.hypot(q.x,q.z)/max(radius,1e-6)
+   poly.material_index=2 if r<.19 else 1 if r<.46 else 0
+ eyeobjects.append((ob,ei))
+# The official joint definitions are mesh vertex references, so the skeleton
+# follows both presets, height, and the regional deformation automatically.
+joint={}
+for name,indices in rigdata['joints'].items():
+ if not indices or any(not 0<=i<len(world) for i in indices): raise ValueError('Invalid rig joint')
+ joint[name]=sum((world[i] for i in indices),Vector())/len(indices)
+arm=bpy.data.armatures.new('CH-Human Skeleton')
+rig=bpy.data.objects.new('CH-Human Rig',arm); bpy.context.collection.objects.link(rig)
+rig['ch_official_weights']=True; rig['ch_preset']=gender; rig['ch_units']='meters'
+rig.show_in_front=True
+bpy.ops.object.select_all(action='DESELECT')
+rig.select_set(True); bpy.context.view_layer.objects.active=rig
+bpy.ops.object.mode_set(mode='EDIT')
+for name,info in rigdata['bones'].items():
+ bone=arm.edit_bones.new(name); bone.head=joint[info['head']]; bone.tail=joint[info['tail']]
+ if bone.length<.0001: bone.tail=bone.head+Vector((0,0,.0001))
+ plane=rigdata['planes'].get(info.get('rotation_plane'))
+ if plane and len(plane)==3 and all(p in joint for p in plane):
+  normal=(joint[plane[1]]-joint[plane[0]]).cross(joint[plane[2]]-joint[plane[0]])
+  if normal.length>.000000001: bone.align_roll(normal.normalized())
+ bone.use_deform=name in weightdata
+for name,info in rigdata['bones'].items():
+ if info.get('parent'):
+  bone=arm.edit_bones[name]; bone.parent=arm.edit_bones[info['parent']]
+bpy.ops.object.mode_set(mode='OBJECT')
+def bind(ob,source_ids):
+ vertex_groups={}
+ for i,idx in enumerate(source_ids):
+  ws=weights[idx]; total=sum(ws.values())
+  if total<=0: raise ValueError('Unweighted source vertex')
+  for name,w in ws.items():
+   if name not in vertex_groups: vertex_groups[name]=ob.vertex_groups.new(name=name)
+   vertex_groups[name].add([i],w/total,'REPLACE')
+ mod=ob.modifiers.new('CH Official skeletal deformation','ARMATURE'); mod.object=rig; mod.use_deform_preserve_volume=True
+ # Cloth thickness is after armature deformation.
+ if ob==outfit: ob.modifiers.move(len(ob.modifiers)-1,0)
+ ob.parent=rig
+bind(body,ids); bind(outfit,clothids)
+for ob,ei in eyeobjects: bind(ob,ei)
+# Simple test gestures use the validated source weights. They are not motion
+# capture, and no forward locomotion or foot-contact promise is made here.
+scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1; scene.frame_end=48
+mode=params.get('motion','none')
+def set_angle(name,axis,angle,frame):
+ pb=rig.pose.bones.get(name)
+ if not pb: return
+ rest=pb.bone.matrix_local.to_quaternion()
+ pb.rotation_mode='QUATERNION'; pb.rotation_quaternion=rest.inverted() @ Quaternion(axis,angle) @ rest
+ pb.keyframe_insert(data_path='rotation_quaternion',frame=frame)
+if mode in ('sway','walk'):
+ for frame in range(1,50,4):
+  phase=2*math.pi*(frame-1)/48
+  set_angle('spine02',(0,1,0),.028*math.sin(phase),frame)
+  set_angle('head',(0,0,1),.025*math.sin(phase+.5),frame)
+  for side,sign in (('L',1),('R',-1)):
+   # bring upper arms closer to resting stance; modest opposing arm swing
+   set_angle('upperarm01.'+side,(0,1,0),sign*.13,frame)
+   if mode=='walk':
+    set_angle('upperleg01.'+side,(1,0,0),sign*.13*math.sin(phase),frame)
+    set_angle('lowerleg01.'+side,(1,0,0),.10*max(0,-sign*math.sin(phase)),frame)
+ scene.frame_set(1)
+scene.unit_settings.system='METRIC'
+scene['ch_human_mode']='adult template, not photo-fitted'
+scene['ch_human_profile']=gender
+scene['ch_human_qa']='single continuous 13380-vertex, 13378-quad watertight body'
+bpy.ops.object.select_all(action='DESELECT')
+if params.get('show_rig',False):
+ rig.select_set(True); bpy.context.view_layer.objects.active=rig
+else:
+ rig.hide_set(True); body.select_set(True); bpy.context.view_layer.objects.active=body
+for screen in bpy.data.screens:
+ for area in screen.areas:
+  if area.type=='VIEW_3D':
+   sp=area.spaces.active; sp.shading.type='MATERIAL' if params.get('material_preview') else 'SOLID'
+   sp.shading.color_type='MATERIAL'; sp.overlay.show_overlays=bool(params.get('show_rig',False))
+   sp.region_3d.view_location=Vector((0,0,height/2)); sp.region_3d.view_distance=height*2.15
+   sp.region_3d.view_rotation=Quaternion((1,0,0),math.pi/2); sp.region_3d.view_perspective='ORTHO'
+'''
+
 def eye_preview(brows=False, hairstyle=None,preserve_texture=False,full_body=False):
  if mesh is None or busy: messagebox.showinfo('提示','請先載入人臉模型'); return
  exe=tools.get('Blender')
@@ -1524,16 +1842,24 @@ def body_editor(win=None):
   view.create_text(w/2,ht-12,text=f'身高 {h:.1f} cm ｜ {angle.get()}',fill='white')
  def changed(x,out):
   out.configure(text=f'{float(x):.2f}'); redraw()
- preview_kind=tk.StringVar(value='完整人物')
+ preview_kind=tk.StringVar(value='CH-Human 共用母模')
+ mother_preset=tk.StringVar(value='女性母模')
  motion_choice=tk.StringVar(value='靜止')
  first=ttk.Frame(preview_bar); first.pack(fill='x',pady=2)
  ttk.Label(first,text='3D 預覽').pack(side='left',padx=(0,4))
- ttk.Combobox(first,textvariable=preview_kind,values=['完整人物','原始模型（GPU）','獨立眼球','眉毛與睫毛','髮型細節','體型比例示意'],state='readonly',width=18).pack(side='left',fill='x',expand=True)
+ ttk.Combobox(first,textvariable=preview_kind,values=['CH-Human 共用母模','完整人物（照片實驗）','原始模型（GPU）','獨立眼球','眉毛與睫毛','髮型細節','體型比例示意'],state='readonly',width=18).pack(side='left',fill='x',expand=True)
  def chosen_hair():
   return {'短髮':'short','長髮':'long'}.get(hair_style.get(),appearance.get('hair_style'))
  def combined_preview():
   selected=preview_kind.get(); hairstyle=chosen_hair()
-  if selected=='完整人物':
+  if selected=='CH-Human 共用母模':
+   mode={'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'walk','轉身':'sway'}[motion_choice.get()]
+   if motion_choice.get() in ('前進步行','轉身'): say('CH-Human 尚未驗證前進及轉身，使用原地動作測試。')
+   cfg=dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals]))
+   cfg.update({k:appearance[k] for k in ('skin_color','iris_color','top_color') if k in appearance})
+   cfg.update(motion=mode,show_rig=show_rig.get(),material_preview=pbr_preview.get())
+   preview_human_template('male' if mother_preset.get()=='男性母模' else 'female',cfg)
+  elif selected=='完整人物（照片實驗）':
    preview_character({'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}[motion_choice.get()])
   elif selected=='原始模型（GPU）': gpu_preview()
   elif selected=='獨立眼球': eye_preview()
@@ -1546,6 +1872,10 @@ def body_editor(win=None):
  ttk.Combobox(second,textvariable=hair_style,values=['依照片自動','短髮','長髮'],state='readonly',width=11).pack(side='left',fill='x',expand=True,padx=(0,6))
  ttk.Label(second,text='人物動作').pack(side='left',padx=(0,4))
  ttk.Combobox(second,textvariable=motion_choice,values=['靜止','站立','原地步行','前進步行','轉身'],state='readonly',width=11).pack(side='left',fill='x',expand=True)
+ ttk.Label(controls,text='CH-Human 母模').pack(anchor='w',padx=8,pady=4)
+ ttk.Combobox(controls,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly').pack(fill='x',padx=8,pady=2)
+ ttk.Label(controls,text='共用母模：完整連續網格、官方蒙皮及獨立測試服。無照片也可預覽；照片融合仍是舊版實驗入口。',wraplength=270).pack(padx=8,pady=4)
+ ttk.Label(controls,text='母模支援身高、肩胸腰臀外形與腿長變化；手臂粗細暫用原始形態。',wraplength=270).pack(padx=8,pady=3)
  ttk.Label(controls,text='人體比例').pack(anchor='w',padx=8,pady=4)
  for key,(label,lo,hi,default) in zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),specs):
   initial=float(appearance.get(key,default)); v=tk.DoubleVar(value=initial); vals.append(v)
