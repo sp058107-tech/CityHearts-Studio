@@ -84,7 +84,7 @@ def namespace():
     ttk=SimpleNamespace(**{n:Widget for n in ("Frame","Notebook","Label","Button","Scrollbar","Combobox","Checkbutton","Scale","Treeview","Panedwindow","Entry","LabelFrame","Separator")})
     tk=SimpleNamespace(**{n:Widget for n in ("Canvas","Text","Listbox")},StringVar=Var,DoubleVar=Var,BooleanVar=Var)
     calls=[]
-    ns=dict(ttk=ttk,tk=tk,queue=queue,Path=Path,say=lambda *a:None,appearance={},mesh=None,
+    ns=dict(ttk=ttk,tk=tk,queue=queue,Path=Path,say=lambda *a:None,appearance={},mesh=None,load_preview_atlas=lambda *a:None,vertices=None,faces=None,
         hair_style=Var("依照片自動"),mother_preset=Var("女性母模"),tools={},ai_backend=Var("自動選擇"),ai_endpoint=Var(""),ai_model=Var(""),
         auto_blender=Var(True),auto_motion=Var("不播放"),online_state={"revision":0,"status":""},online_references=[],
         CH_PROVIDERS=(),ReferenceStore=lambda:SimpleNamespace(list_assets=lambda:[],root=Path(".")),
