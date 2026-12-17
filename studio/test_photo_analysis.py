@@ -23,7 +23,7 @@ class PhotoAnalysisTests(unittest.TestCase):
     def test_upper_body_cannot_claim_bottom_or_full_body(self):
         result=parse('clothing',{'scope':'upper_body','body_proportion':'slender','garment_type':'robe','garment_pattern':'floral','top_color':'#9B6454','top_style':'long_sleeve','bottom_style':'skirt','bottom_color':'#FFFFFF'})
         self.assertEqual(result,{'scope':'upper_body','garment_type':'robe','garment_pattern':'floral','top_color':'#9b6454','top_style':'long_sleeve'})
-        self.assertEqual(NS['photo_preview_parameters'](result),{'top_color':'#9b6454'})
+        self.assertEqual(NS['photo_preview_parameters'](result),{'top_color':'#9b6454','garment_type':'robe'})
 
     def test_full_body_keeps_supported_visible_values(self):
         result=parse('clothing',{'scope':'full_body','body_proportion':'athletic','top_style':'short_sleeve','garment_type':'shirt','bottom_style':'pants','bottom_color':'#223344'})
