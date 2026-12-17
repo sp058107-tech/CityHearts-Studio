@@ -104,11 +104,12 @@ ttk.Button(preview_actions,text='3D 人物編輯',command=lambda:body_editor()).
 log=tk.Text(root,height=5,wrap='word'); log.pack(fill='x',padx=8,pady=8)
 def say(s): log.insert('end',str(s)+'\n'); log.see('end')
 def choose():
- global photo
+ global photo,mesh,vertices,faces,colors,textured,cached_colors
+ if busy: messagebox.showinfo('提示','請等待目前工作完成再切換照片'); return
  p=filedialog.askopenfilename(filetypes=[('照片','*.jpg *.jpeg *.png *.webp *.bmp')]);
  if not p:return
  try:
-  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references(); say('照片：'+p); return True
+  im=Image.open(p); im.thumbnail((280,330)); preview.image=ImageTk.PhotoImage(im); preview.configure(image=preview.image,text=''); photo=Path(p); mesh=vertices=faces=colors=textured=cached_colors=None; canvas.delete('all'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); reset_online_references(); say('照片：'+p); return True
 
  except Exception as e: messagebox.showerror('照片錯誤',str(e))
 def readobj(p):
@@ -125,8 +126,8 @@ def load(p):
  global mesh,vertices,faces,yaw,pitch,zoom,colors,textured,cached_colors
  try:
   v,f,uv=readobj(p); assert len(v) and len(f) and np.isfinite(v).all() and f.min()>=0 and f.max()<len(v)
-  colors=None; cached_colors=None; textured=None; mesh=p; vertices=(v-(v.max(0)+v.min(0))/2)/max(np.ptp(v,axis=0)); faces=f; yaw=pitch=0.; zoom=1.; status.set(f'頂點 {len(v)}｜三角面 {len(f)}｜UV {uv}'); draw(); say('已載入 '+str(p))
- except Exception as e: messagebox.showerror('模型錯誤',str(e))
+  colors=None; cached_colors=None; textured=None; mesh=p; vertices=(v-(v.max(0)+v.min(0))/2)/max(np.ptp(v,axis=0)); faces=f; yaw=pitch=0.; zoom=1.; status.set(f'頂點 {len(v)}｜三角面 {len(f)}｜UV {uv}'); draw(); say('已載入 '+str(p)); return True
+ except Exception as e: messagebox.showerror('模型錯誤',str(e)); return False
 pending=None; moving=False; cached_colors=None
 def schedule(*_):
  global pending
@@ -155,10 +156,45 @@ def wheel(e):
  global zoom; zoom=max(.25,min(5,zoom*(1.12 if e.delta>0 else .89))); schedule()
 canvas.bind('<Configure>',schedule); canvas.bind('<ButtonRelease-1>',release); canvas.bind('<Button-1>',down); canvas.bind('<B1-Motion>',motion); canvas.bind('<MouseWheel>',wheel)
 auto_preview_pending=False
+# The mother preset is shared between the main window and character editor.
+mother_preset=tk.StringVar(value='女性母模')
+def preview_selected_mother(settings=None):
+ cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','top_color','bottom_color','show_rig','material_preview') if k in appearance}
+ if settings: cfg.update(settings)
+ if cfg.get('motion') in ('forward','turn'):
+  say('CH-Human 尚未驗證前進及轉身，使用原地動作測試。')
+  cfg['motion']='walk' if cfg['motion']=='forward' else 'sway'
+ return preview_human_template('male' if mother_preset.get()=='男性母模' else 'female',cfg)
+
+def finish_auto_preview():
+ global auto_preview_pending
+ if not auto_preview_pending: return
+ auto_preview_pending=False
+ if not auto_blender.get(): return
+ if not tools.get('Blender'):
+  say('未偵測到 Blender，已保留內建人臉預覽'); return
+ try:
+  mode={'站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}.get(auto_motion.get(),'none')
+  say('一鍵生成：使用 CH-Human 共用人體母模。若 MICA 人臉已生成，將獨立保留；尚未融合到人體。')
+  preview_selected_mother({'motion':mode})
+ except Exception as e: say('CH-Human 預覽失敗：'+str(e))
+
+def start_photo_geometry():
+ global auto_preview_pending,busy
+ # Track the automatic preview even if local AI recognition was unavailable.
+ try: generate_face()
+ except Exception as e:
+  busy=False; say('MICA 人臉準備失敗：'+str(e))
+ auto_preview_pending=busy
+ if not busy:
+  auto_preview_pending=True
+  finish_auto_preview()
+
 def run():
  if busy:return
  if photo is None: messagebox.showwarning('提示','請先匯入照片'); return
- if not (Path(mica.get())/'demo.py').is_file(): messagebox.showerror('錯誤','找不到 MICA demo.py'); return
+ if not (Path(mica.get())/'demo.py').is_file():
+  say('找不到 MICA，將只辨識可見外觀並預覽母模，不生成人臉。')
  analyze_photo(True,generate=True)
 def generate_face():
  global busy,jobphoto
@@ -186,26 +222,16 @@ def poll():
   elif kind=='texture':
    global colors,textured,cached_colors
    busy=False; textured,colors,err=val; cached_colors=colors; status.set('柔邊臉部貼圖完成（實驗版）'); say(f'對齊誤差 {err:.1f} px；已輸出 {textured}'); draw()
-   if auto_preview_pending:
-    auto_preview_pending=False
-    if auto_blender.get() and tools.get('Blender'):
-     try:
-      mode={'站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}.get(auto_motion.get(),'none')
-      if mode in ('forward','turn') and appearance.get('base_body_obj'):
-       say('進階動作暫不支援外部人體，改用原地步行'); mode='walk'
-      if mode!='none':
-       appearance.update(motion_preview=mode,motion_settings=reference_motion_preset(mode),rig_preview=True)
-       say('自動人物動作：'+('已學習模板' if appearance['motion_settings']['learned'] else '內建模板'))
-      else: appearance.update(motion_preview='none',motion_settings={})
-      eye_preview(True,appearance.get('hair_style'),preserve_texture=True,full_body=True)
-     except Exception as e: say('Blender 預覽失敗：'+str(e))
-    elif auto_blender.get(): say('未偵測到 Blender，已保留內建模型預覽')
+   finish_auto_preview()
   elif kind=='texture_error':
-   busy=False; auto_preview_pending=False; status.set('貼圖失敗'); say(val)
-  else:
+   busy=False; status.set('貼圖失敗'); say(val); finish_auto_preview()
+  elif kind=='done':
    busy=False
-   if val:load(Path(val)); texture_run()
-   else: auto_preview_pending=False; status.set('生成失敗，請查看下方紀錄')
+   if val:
+    if load(Path(val)): texture_run()
+    if not busy: finish_auto_preview()
+   else:
+    status.set('MICA 人臉生成失敗，請查看下方紀錄'); finish_auto_preview()
  root.after(100,poll)
 def texture_run():
  global busy
@@ -244,10 +270,17 @@ def export():
  p=filedialog.asksaveasfilename(defaultextension='.obj',filetypes=[('OBJ','*.obj')]);
  if p:shutil.copyfile(mesh,p);say('已匯出 '+p)
 def openmesh():
+ if busy: messagebox.showinfo('提示','請等待目前工作完成'); return
  workspace.home()
  p=filedialog.askopenfilename(filetypes=[('OBJ','*.obj')]);
  if p:load(Path(p))
-for label,fn in [('匯入人物照片',choose),('AI 一鍵生成 3D 人物',run),('開啟既有 OBJ',openmesh),('切換灰模／貼圖',toggle)]:
+ttk.Button(left,text='匯入人物照片',command=choose).pack(fill='x',pady=4)
+ttk.Label(left,text='共用人體母模').pack(anchor='w')
+ttk.Combobox(left,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly').pack(fill='x',pady=(2,4))
+ttk.Button(left,text='AI 一鍵生成 3D 人物',command=run).pack(fill='x',pady=4)
+ttk.Button(left,text='直接預覽完整母模（不需照片）',command=preview_selected_mother).pack(fill='x',pady=4)
+ttk.Label(left,text='照片人臉獨立保留，尚未融合至人體',wraplength=290).pack(anchor='w')
+for label,fn in [('開啟既有 OBJ',openmesh),('切換灰模／貼圖',toggle)]:
  ttk.Button(left,text=label,command=fn).pack(fill='x',pady=4)
 model_tools=ttk.Menubutton(left,text='模型工具 ▾'); model_menu=tk.Menu(model_tools,tearoff=False)
 for label,fn in [('生成／重做照片貼圖',texture_run),('匯出貼圖模型',export_texture),('匯出 OBJ',export),('檢查 FLAME 拓撲與 UV',check),('開啟模型資料夾',lambda:os.startfile(str(mesh.parent)) if mesh else None)]:
@@ -1843,23 +1876,21 @@ def body_editor(win=None):
  def changed(x,out):
   out.configure(text=f'{float(x):.2f}'); redraw()
  preview_kind=tk.StringVar(value='CH-Human 共用母模')
- mother_preset=tk.StringVar(value='女性母模')
  motion_choice=tk.StringVar(value='靜止')
  first=ttk.Frame(preview_bar); first.pack(fill='x',pady=2)
  ttk.Label(first,text='3D 預覽').pack(side='left',padx=(0,4))
- ttk.Combobox(first,textvariable=preview_kind,values=['CH-Human 共用母模','完整人物（照片實驗）','原始模型（GPU）','獨立眼球','眉毛與睫毛','髮型細節','體型比例示意'],state='readonly',width=18).pack(side='left',fill='x',expand=True)
+ ttk.Combobox(first,textvariable=preview_kind,values=['CH-Human 共用母模','舊版拼接人物（實驗）','原始模型（GPU）','獨立眼球','眉毛與睫毛','髮型細節','體型比例示意'],state='readonly',width=18).pack(side='left',fill='x',expand=True)
  def chosen_hair():
   return {'短髮':'short','長髮':'long'}.get(hair_style.get(),appearance.get('hair_style'))
  def combined_preview():
   selected=preview_kind.get(); hairstyle=chosen_hair()
   if selected=='CH-Human 共用母模':
-   mode={'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'walk','轉身':'sway'}[motion_choice.get()]
-   if motion_choice.get() in ('前進步行','轉身'): say('CH-Human 尚未驗證前進及轉身，使用原地動作測試。')
+   mode={'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}[motion_choice.get()]
    cfg=dict(zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),[v.get() for v in vals]))
-   cfg.update({k:appearance[k] for k in ('skin_color','iris_color','top_color') if k in appearance})
    cfg.update(motion=mode,show_rig=show_rig.get(),material_preview=pbr_preview.get())
-   preview_human_template('male' if mother_preset.get()=='男性母模' else 'female',cfg)
-  elif selected=='完整人物（照片實驗）':
+   appearance.update(cfg)
+   preview_selected_mother(cfg)
+  elif selected=='舊版拼接人物（實驗）':
    preview_character({'靜止':'none','站立':'sway','原地步行':'walk','前進步行':'forward','轉身':'turn'}[motion_choice.get()])
   elif selected=='原始模型（GPU）': gpu_preview()
   elif selected=='獨立眼球': eye_preview()
@@ -1874,7 +1905,7 @@ def body_editor(win=None):
  ttk.Combobox(second,textvariable=motion_choice,values=['靜止','站立','原地步行','前進步行','轉身'],state='readonly',width=11).pack(side='left',fill='x',expand=True)
  ttk.Label(controls,text='CH-Human 母模').pack(anchor='w',padx=8,pady=4)
  ttk.Combobox(controls,textvariable=mother_preset,values=['女性母模','男性母模'],state='readonly').pack(fill='x',padx=8,pady=2)
- ttk.Label(controls,text='共用母模：完整連續網格、官方蒙皮及獨立測試服。無照片也可預覽；照片融合仍是舊版實驗入口。',wraplength=270).pack(padx=8,pady=4)
+ ttk.Label(controls,text='共用母模：完整連續網格、官方蒙皮及獨立測試服。無照片也可預覽；照片人臉獨立保留；舊版拼接預覽僅供比較。',wraplength=270).pack(padx=8,pady=4)
  ttk.Label(controls,text='母模支援身高、肩胸腰臀外形與腿長變化；手臂粗細暫用原始形態。',wraplength=270).pack(padx=8,pady=3)
  ttk.Label(controls,text='人體比例').pack(anchor='w',padx=8,pady=4)
  for key,(label,lo,hi,default) in zip(('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio'),specs):
@@ -1992,6 +2023,108 @@ for screen in bpy.data.screens:
  ttk.Label(controls,text='動畫視窗可按空白鍵播放／暫停',wraplength=270).pack(pady=4)
  ttk.Label(controls,text='預覽共用一個 Blender 視窗；更換人物前請先另存需要保留的場景。',wraplength=270).pack(pady=4)
 appearance={}
+# Two distinct observations of the same local image. Unknown values remain
+# unknown; arbitrary numeric ratios must never become anatomy or clothing.
+PHOTO_ANALYSIS_FIELDS={
+ 'head':('hair_style','hair_color','hair_length','hair_amount','face_shape','eye_shape_size','iris_color','brow_color','lash_visibility','nose_shape','lip_shape','skin_color','head_accessories'),
+ 'clothing':('scope','body_proportion','top_color','top_style','garment_type','neckline','garment_pattern','bottom_color','bottom_style','accessories'),
+}
+PHOTO_ENUMS={
+ 'hair_style':('short','long','updo','ponytail','braided','bald'),
+ 'hair_length':('short','medium','long'),
+ 'hair_amount':('sparse','medium','full'),
+ 'face_shape':('oval','round','square','heart','long','diamond'),
+ 'eye_shape_size':('almond','round','narrow','hooded'),
+ 'lash_visibility':('visible','not_clear'),
+ 'nose_shape':('straight','rounded','upturned','broad'),
+ 'lip_shape':('thin','medium','full'),
+ 'head_accessories':('headpiece','hairpin','hat','earrings','none_visible'),
+ 'scope':('head','upper_body','full_body','lower_body'),
+ 'body_proportion':('slender','medium','broad','athletic'),
+ 'top_style':('short_sleeve','long_sleeve','sleeveless'),
+ 'garment_type':('shirt','tshirt','sweater','jacket','dress','robe','blouse','other'),
+ 'neckline':('round','v_neck','high_neck','collared','open_front','square'),
+ 'garment_pattern':('solid','floral','embroidered','striped','plaid','mixed'),
+ 'bottom_style':('pants','shorts','skirt'),
+ 'accessories':('belt','jewelry','bag','none_visible'),
+}
+PHOTO_COLORS=('hair_color','iris_color','brow_color','skin_color','top_color','bottom_color')
+def photo_analysis_prompt(part):
+ keys=PHOTO_ANALYSIS_FIELDS[part]
+ schema={'appearance':{key:None for key in keys},'clear':[]}
+ instructions=(
+  '只看照片中主要人物的頭部：髮髻與綁髮不是短髮；看不到髮尾就不可估計長度。頭飾與髮色分開。暗光黑髮勿猜成紫色。只辨識清晰可見的五官。'
+  if part=='head' else
+  '只看主要人物實際可見服裝、構圖與外部輪廓。古裝長袍（robe）、刺繡及花紋可獨立分類。上半身照片不能填下身服裝或完整身形；遮擋肢體不猜測。')
+ allowed='；'.join(key+': '+', '.join(PHOTO_ENUMS[key]) for key in keys if key in PHOTO_ENUMS)
+ return ('你是人物建模的照片觀察器。'+instructions+
+  '只輸出 JSON，欄位值只能是以下英文選項或 null。顏色用 #RRGGBB 或 null，從實際可見區域估計，暖光或陰影造成顏色不確定則填 null。'
+  'clear 陣列僅列出有清楚影像證據的欄位名稱；沒有證據、裁切或模糊時填 null 且不列入 clear。'
+  '禁止推斷身份、身高、三圍、衣物下身體或數字比例。不使用背景作為人物顏色。\n選項：'+allowed+
+  '\nJSON 格式（null 為未確認，不要照抄值）：'+json.dumps(schema,ensure_ascii=False))
+
+def parse_photo_analysis(raw,part):
+ import re
+ raw=raw.strip()
+ if raw.startswith('~~~') or raw.startswith(chr(96)*3):
+  raw='\n'.join(raw.splitlines()[1:]).rsplit(raw[:3],1)[0]
+ raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
+ raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
+ parsed=json.loads(raw)
+ if not isinstance(parsed,dict) or not isinstance(parsed.get('appearance'),dict) or not isinstance(parsed.get('clear'),list):
+  raise ValueError('辨識回應缺少 appearance 或 clear')
+ fields=PHOTO_ANALYSIS_FIELDS[part]; values=parsed['appearance']
+ clear={x for x in parsed['clear'] if isinstance(x,str)}
+ result={}
+ for key in fields:
+  value=values.get(key)
+  if key not in clear or not isinstance(value,str): continue
+  if key in PHOTO_COLORS:
+   if re.fullmatch(r'#[0-9a-fA-F]{6}',value): result[key]=value.lower()
+  elif value in PHOTO_ENUMS.get(key,()): result[key]=value
+ # A cropped photo cannot establish a body silhouette or entire outfit.
+ if part=='clothing':
+  scope=result.get('scope')
+  if scope!='full_body': result.pop('body_proportion',None)
+  if scope not in ('full_body','lower_body'):
+   result.pop('bottom_style',None); result.pop('bottom_color',None)
+  if scope not in ('upper_body','full_body'):
+   for key in ('top_color','top_style','garment_type','neckline','garment_pattern'): result.pop(key,None)
+ if part=='head' and result.get('hair_style')=='bald':
+  for key in ('hair_color','hair_length','hair_amount'): result.pop(key,None)
+ return result
+
+def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
+ import urllib.request
+ from urllib.parse import urlsplit
+ parsed=urlsplit(endpoint)
+ if parsed.scheme!='http' or parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.username or parsed.password or parsed.query or parsed.fragment: raise ValueError('僅允許本機 HTTP API 位址')
+ send=opener or reference_opener(local=True)
+ observations={}; warnings=[]
+ for part,label in [('head','五官及髮型'),('clothing','服裝及可見範圍')]:
+  progress('正在辨識：'+label)
+  try:
+   data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=photo_analysis_prompt(part)),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=700)
+   req=urllib.request.Request(endpoint.rstrip('/')+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
+   with send.open(req,timeout=180) as r:
+    raw=r.read(1024*1024+1)
+   if len(raw)>1024*1024: raise ValueError('AI 回應過大')
+   answer=json.loads(raw)['choices'][0]['message']['content']
+   observations.update(parse_photo_analysis(answer,part))
+  except Exception as e: warnings.append(label+'：'+str(e))
+ if not observations and warnings: raise ValueError('；'.join(warnings))
+ return observations,warnings
+
+def photo_preview_parameters(report):
+ # Only the elements this preview can actually apply. Do not treat descriptive
+ # labels as numerical morphs; e.g. long robe has no implemented model.
+ new={k:report[k] for k in PHOTO_COLORS if k in report}
+ if report.get('hair_style') in ('short','long'): new['hair_style']=report['hair_style']
+ if report.get('top_style') in PHOTO_ENUMS['top_style'] and report.get('garment_type') not in ('robe','dress'):
+  new['top_style']=report['top_style']
+ if report.get('bottom_style') in PHOTO_ENUMS['bottom_style']: new['bottom_style']=report['bottom_style']
+ return new
+
 def analyze_photo(automatic=False,generate=False):
  global busy
  if photo is None: messagebox.showwarning('提示','請先匯入人物照片'); return
@@ -2139,44 +2272,28 @@ def analyze_photo(automatic=False,generate=False):
      command('load',model,'--context-length',str(context),timeout=180)
    im=ImageOps.exif_transpose(Image.open(p)).convert('RGB'); im.thumbnail((768,768) if context==2048 else (1024,1024)); buf=io.BytesIO(); im.save(buf,format='JPEG',quality=90)
    url='data:image/jpeg;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-   prompt='以繁體中文分析照片中主要人物的可見外觀，只輸出合法 JSON 物件，不得加入註解、Markdown、尾端逗號或額外說明。欄位：髮型、髮色、髮長、髮量、臉型、眼睛形狀大小及可見虹膜顏色、眉毛、睫毛、鼻型、嘴唇、可見膚色、身體比例、衣著外部胸部輪廓、可見毛髮、衣服款式顏色袖型領口圖案、配件。每項附上可見程度；遮擋或不清楚填未知。不要推測衣物下的身體、真實胸圍罩杯或身高，不辨識身分。另提供頂層 appearance 物件，hair_style 只能是 short、long 或 null，hair_color 和 skin_color 為可見顏色估計 #RRGGBB 或 null。僅在清楚可見時填值。appearance 另包含 iris_color、brow_color、top_color、bottom_color（#RRGGBB 或 null），top_style（short_sleeve、long_sleeve、sleeveless 或 null），bottom_style（pants、shorts、skirt 或 null），eye_size（0.85 至 1.15 的相對外觀倍率或 null）。服裝只描述可見部分。'
-   knowledge=reference_memory_context()
-   if knowledge: prompt+='\n先前通用參考知識（僅分類及設計詞彙，並非本照片的證據；絕不可照搬或補猜遮擋內容）：'+knowledge
-   data=dict(model=model,messages=[dict(role='user',content=[dict(type='text',text=prompt),dict(type='image_url',image_url=dict(url=url))])],temperature=.1,max_tokens=1800)
-   req=urllib.request.Request(endpoint+'/chat/completions',data=json.dumps(data).encode(),headers={'Content-Type':'application/json'})
-   with urllib.request.urlopen(req,timeout=180) as r: answer=json.load(r)['choices'][0]['message']['content']
-   resultbox.put(('ok',(answer,endpoint,model)))
+   # The same photo stays on the configured local service. Two focused
+   # requests reduce competition between independent visual observations.
+   observations,warnings=observe_photo(endpoint,model,url,lambda msg:resultbox.put(('progress',msg)))
+   resultbox.put(('ok',(observations,endpoint,model,warnings)))
   except FileNotFoundError as e: resultbox.put(('error','找不到執行檔：'+str(e.filename or e)+'；目前引擎：'+str(backend)))
   except Exception as e: resultbox.put(('error',str(e)))
  report_data=[None]
- def parse_report(raw):
-  import re
-  if True:
-   raw=raw.strip()
-   if raw.startswith('```'): raw=chr(10).join(raw.splitlines()[1:]).rsplit('```',1)[0]
-   # Preserve quoted strings while stripping comments and trailing commas.
-   raw=re.sub(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/',lambda m:m.group(0) if m.group(0).startswith('"') else ' ',raw)
-   raw=re.sub(r'"(?:\\.|[^"\\])*"|,\s*(?=[}\]])',lambda m:m.group(0) if m.group(0).startswith('"') else '',raw)
-   parsed=json.loads(raw)
-   if not isinstance(parsed,dict): raise ValueError('辨識結果必須為 JSON 物件')
-   data=parsed.get('appearance',{})
-   if not isinstance(data,dict): raise ValueError('appearance 格式錯誤')
-   return data
  def show_report(data):
   import re
-  names={'hair_style':'髮型','hair_color':'髮色','hair_length':'髮長','hair_amount':'髮量','face_shape':'臉型','eye_shape_size':'眼睛外觀','iris_color':'虹膜顏色','brow_color':'眉毛顏色','skin_color':'膚色','body_proportion':'身形','top_color':'上衣顏色','bottom_color':'下身服裝顏色','top_style':'上衣款式','bottom_style':'下身款式','eye_size':'眼睛相對倍率','accessories':'配件'}
-  words={'long':'長髮','short':'短髮','medium':'中等','full':'豐厚','round':'圓形','large':'較大','slender':'纖細','unknown':'無法確認','visible':'可見','yes':'是','no':'否','long_sleeve':'長袖','short_sleeve':'短袖','sleeveless':'無袖','pants':'長褲','shorts':'短褲','skirt':'裙裝','headpiece':'頭飾'}
+  names={'scope':'照片可見範圍','hair_style':'髮型','hair_color':'髮色（估計）','hair_length':'可見髮長','hair_amount':'可見髮量','face_shape':'臉型','eye_shape_size':'眼型','iris_color':'虹膜顏色（估計）','brow_color':'眉毛顏色（估計）','lash_visibility':'睫毛','nose_shape':'鼻型','lip_shape':'唇型','skin_color':'膚色（估計）','head_accessories':'頭部配件','body_proportion':'可見全身輪廓','garment_type':'服裝類型','top_color':'上衣顏色（估計）','top_style':'上衣袖型','neckline':'領口','garment_pattern':'服裝花紋','bottom_color':'下身服裝顏色（估計）','bottom_style':'下身款式','accessories':'配件'}
+  words={'head':'頭部特寫','upper_body':'上半身','full_body':'全身','lower_body':'下半身','long':'長','short':'短','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭','medium':'中等','full':'豐厚','sparse':'稀疏','oval':'橢圓','round':'圓形','square':'方形','heart':'心形','diamond':'菱形','almond':'杏眼','narrow':'細長','hooded':'上眼皮覆蓋','visible':'可見','not_clear':'無法確認','straight':'直鼻','rounded':'圓鼻頭','upturned':'微翹','broad':'較寬','thin':'較薄','slender':'纖細','athletic':'運動型','headpiece':'頭飾','hairpin':'髮簪','hat':'帽子','earrings':'耳飾','none_visible':'未見','shirt':'襯衫','tshirt':'T 恤','sweater':'毛衣','jacket':'外套','dress':'洋裝','robe':'長袍／古裝','blouse':'上衣','other':'其他','short_sleeve':'短袖','long_sleeve':'長袖','sleeveless':'無袖','v_neck':'V 領','high_neck':'高領','collared':'翻領','open_front':'開襟','solid':'素色','floral':'花卉','embroidered':'刺繡','striped':'條紋','plaid':'格紋','mixed':'混合花紋','pants':'長褲','shorts':'短褲','skirt':'裙裝','belt':'腰帶','jewelry':'首飾','bag':'包袋'}
   output.delete('1.0','end')
   try:
    im=Image.open(source_photo); im.thumbnail((180,180)); output.report_photo=ImageTk.PhotoImage(im); output.image_create('end',image=output.report_photo); output.insert('end',chr(10))
   except Exception: pass
-  output.insert('end','AI 人物外觀分析'+chr(10)+'以下為照片可見特徵的估計，非實際身體測量。'+chr(10)*2)
+  output.insert('end','AI 人物外觀分析'+chr(10)+'兩階段可見特徵估計；未確認不自動套用，非實際身體測量。'+chr(10)*2)
   for key,label in names.items():
    value=data.get(key)
    if isinstance(value,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',value):
     tag='color_'+key; output.tag_configure(tag,background=value,foreground=value); output.insert('end',label+'：'); output.insert('end','    ',tag); output.insert('end',chr(10))
    else:
-    display=words.get(value,'無法確認') if isinstance(value,str) else str(value) if type(value) in (int,float) else '無法確認'
+    display=words.get(value,'無法確認') if isinstance(value,str) else '無法確認'
     output.insert('end',label+'：'+display+chr(10))
  def check_result():
   global busy,auto_preview_pending
@@ -2196,8 +2313,9 @@ def analyze_photo(automatic=False,generate=False):
   win.vision_active=False; active[0]=False; progress_bar.stop(); progress_bar.configure(mode='determinate',value=100 if kind=='ok' else 0); progress_text.set('辨識完成' if kind=='ok' else '辨識失敗')
   if kind=='ok':
    try:
-    raw,reference_endpoint,reference_model=val
-    report_data[0]=parse_report(raw); show_report(report_data[0])
+    report_data[0],reference_endpoint,reference_model,warnings=val
+    show_report(report_data[0])
+    if warnings: output.insert('end','\n部分辨識未成功：'+'；'.join(warnings))
    except Exception: kind='error'; val='辨識結果格式不完整，請重新辨識'; progress_text.set('辨識失敗'); progress_bar.configure(value=0)
   if kind!='ok': output.delete('1.0','end'); output.insert('end', '辨識失敗：'+val+'\n請確認 LM Studio 已啟動並載入支援圖片的模型。')
   start.configure(state='normal'); apply_btn.configure(state='normal' if kind=='ok' else 'disabled')
@@ -2211,8 +2329,11 @@ def analyze_photo(automatic=False,generate=False):
    if photo!=source_photo: status.set('照片已變更，請重新生成'); return
    if kind!='ok':
     status.set('AI 辨識服務不可用')
-    output.insert('end','\n\n已略過外觀辨識，繼續生成 MICA 人臉及貼圖。'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person(); generate_face(); return
-   say('AI 辨識完成，開始 MICA 人臉生成'); generate_face(); auto_preview_pending=busy
+    output.insert('end','\n\n已略過外觀辨識，繼續處理人臉（如有 MICA）並預覽共用母模。'); appearance.clear(); hair_style.set('依照片自動'); workspace.sync_person()
+   else: say('AI 辨識完成，準備獨立 MICA 人臉及 CH-Human 母模')
+   if not (Path(mica.get())/'demo.py').is_file():
+    status.set('無 MICA：僅預覽共用母模'); auto_preview_pending=True; finish_auto_preview()
+   else: start_photo_geometry()
  def begin():
   if win.vision_active: return
   win.vision_active=True; report_data[0]=None; reset_online_references('等待此次照片辨識完成…'); reference_session[0]=online_cancel
@@ -2228,21 +2349,15 @@ def analyze_photo(automatic=False,generate=False):
   try:
    data=report_data[0]
    if not isinstance(data,dict): raise ValueError('尚無有效辨識結果')
-   new={}
-   if data.get('hair_style') in ('short','long'): new['hair_style']=data['hair_style']
-   for key in ('hair_color','skin_color','iris_color','brow_color','top_color','bottom_color'):
-    val=data.get(key)
-    if isinstance(val,str) and re.fullmatch(r'#[0-9a-fA-F]{6}',val): new[key]=val
-   for key,allowed in [('top_style',('short_sleeve','long_sleeve','sleeveless')),('bottom_style',('pants','shorts','skirt'))]:
-    if data.get(key) in allowed: new[key]=data[key]
-   size=data.get('eye_size')
-   if type(size) in (int,float) and .85<=size<=1.15: new['eye_size']=size
-   if not new: raise ValueError('沒有可套用的可見外觀參數')
-
-   appearance.clear(); appearance.update(new); workspace.sync_person()
-   if 'hair_style' in new: hair_style.set('短髮' if new['hair_style']=='short' else '長髮')
+   new=photo_preview_parameters(data)
+   for k in (*PHOTO_COLORS,'hair_style','top_style','bottom_style','eye_size'): appearance.pop(k,None)
+   appearance.update(new); workspace.sync_person()
+   hair_style.set({'short':'短髮','long':'長髮'}.get(new.get('hair_style'),'依照片自動'))
+   if not new:
+    if auto: say('此照片沒有可自動套用的已確認參數，使用預設外觀。'); return
+    raise ValueError('沒有可套用的可見外觀參數')
    if auto:
-    say('AI 已自動套用可見外觀預覽參數')
+    say('AI 已套用已確認且支援的外觀參數；母模僅使用色彩及既有體型設定，不會以照片猜測身體尺寸。')
    else: status.set('已套用預覽參數，可開啟 3D 髮型預覽')
   except Exception as e: messagebox.showerror('套用失敗',str(e),parent=win)
  apply_btn=ttk.Button(win,text='確認並套用外觀參數',command=apply_appearance,state='disabled'); apply_btn.pack(pady=5)
@@ -3336,7 +3451,7 @@ def ai_settings(win=None):
  ttk.Entry(win,textvariable=ai_endpoint).pack(fill='x',padx=10,pady=3)
  ttk.Label(win,text='指定視覺模型 ID（選填）').pack(anchor='w',padx=10)
  ttk.Entry(win,textvariable=ai_model).pack(fill='x',padx=10,pady=3)
- ttk.Checkbutton(win,text='生成完成後自動開啟 Blender 預覽',variable=auto_blender).pack(anchor='w',padx=10,pady=4)
+ ttk.Checkbutton(win,text='生成完成後自動開啟 CH-Human 母模',variable=auto_blender).pack(anchor='w',padx=10,pady=4)
  ttk.Label(win,text='生成後動作').pack(anchor='w',padx=10)
  ttk.Combobox(win,textvariable=auto_motion,values=['不播放','站立','原地步行','前進步行','轉身'],state='readonly').pack(fill='x',padx=10,pady=3)
  actions=ttk.LabelFrame(win,text='本機程式',padding=6); actions.pack(fill='x',padx=10,pady=8)
