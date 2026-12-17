@@ -204,6 +204,24 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(cfg["face_obj"],str(p/'mesh.obj'))
             self.assertEqual(cfg["face_atlas"],str(p/'textured'/'skin.png'))
 
+    def test_mother_rejects_other_person_texture_and_passes_distinct_styles(self):
+        ns,w,calls=namespace()
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp); (p/'one').mkdir(); (p/'two').mkdir()
+            for name in ('one','two'):
+                q=p/name; (q/'mesh.obj').touch(); (q/'kpt68.npy').touch()
+                (q/'textured').mkdir(); (q/'textured'/'face.obj').touch(); (q/'textured'/'skin.png').touch()
+            ns.update(mesh=p/'one'/'mesh.obj',textured=p/'one'/'textured'/'face.obj')
+            ns['appearance'].update(garment_type='robe',hair_style='updo')
+            ns['preview_selected_mother']()
+            ns.update(mesh=p/'two'/'mesh.obj')
+            ns['appearance'].clear(); ns['appearance'].update(top_style='sleeveless',hair_style='long',hair_fringe='straight')
+            ns['preview_selected_mother']()
+            a,b=[c[1][1] for c in calls]
+            self.assertIn('face_atlas',a)
+            self.assertNotIn('face_atlas',b)
+            self.assertNotIn('garment_type',b)
+            self.assertEqual(b['hair_style'],'long'); self.assertEqual(b['top_style'],'sleeveless')
     def test_auto_disabled_and_missing_blender(self):
         for enabled,has_blender in [(False,True),(True,False)]:
             ns,w,calls=namespace()
