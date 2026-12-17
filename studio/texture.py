@@ -3,6 +3,22 @@ import numpy as np
 import cv2
 from PIL import Image, ImageOps
 
+def frontal_projection_ok(points):
+    """Conservative five-point symmetry check. Roll is removed before yaw checks."""
+    p=np.asarray(points,dtype=float)
+    if p.shape!=(5,2) or not np.isfinite(p).all(): return False
+    eye=p[1]-p[0]; span=float(np.linalg.norm(eye))
+    if span<12: return False
+    axis=eye/span; down=np.array([-axis[1],axis[0]])
+    center=(p[0]+p[1])/2; mouth=(p[3]+p[4])/2
+    # The image's downward axis can be reversed by landmark ordering.
+    nose_x=abs(float(np.dot(p[2]-center,axis)))/span
+    mouth_x=abs(float(np.dot(mouth-center,axis)))/span
+    mouth_width=abs(float(np.dot(p[4]-p[3],axis)))/span
+    nose_y=abs(float(np.dot(p[2]-center,down)))/span
+    mouth_y=abs(float(np.dot(mouth-center,down)))/span
+    return nose_x<=.20 and mouth_x<=.23 and .28<=mouth_width<=1.25 and .20<=nose_y<=.95 and nose_y<mouth_y<=1.45
+
 def bake(mesh, photo, v, f, detector):
     mesh=Path(mesh); k=np.load(mesh.parent/'kpt68.npy').reshape(-1,3)
     if len(k)!=68: raise ValueError('需要 MICA 的 68 點定位資料')
@@ -14,7 +30,9 @@ def bake(mesh, photo, v, f, detector):
     detected=detector.get(cv2.cvtColor(rgb,cv2.COLOR_RGB2BGR))
     if not detected: raise ValueError('找不到照片中的人臉')
     face=max(detected,key=lambda x: (x.bbox[2]-x.bbox[0])*(x.bbox[3]-x.bbox[1]))
-    target=np.asarray(face.kps); source=np.array([k[36:42].mean(0),k[42:48].mean(0),k[30],k[48],k[54]])
+    target=np.asarray(face.kps)
+    if not frontal_projection_ok(target): raise ValueError('來源照片為偏側臉、遮擋或定位不可靠；已保留 MICA 網格，請使用較正面照片製作貼圖')
+    source=np.array([k[36:42].mean(0),k[42:48].mean(0),k[30],k[48],k[54]])
     # Fit weak-perspective camera with 5 landmarks; regularized 2D affine on frontal plane.
     A=np.c_[source[:,:2],np.ones(5)]; coef=np.linalg.lstsq(A,target,rcond=None)[0]
     projected=np.c_[v[:,:2],np.ones(len(v))]@coef
@@ -70,3 +88,4 @@ def bake(mesh, photo, v, f, detector):
         h.write('mtllib skin.mtl\nusemtl skin\ns 1\n'); np.savetxt(h,v,fmt='v %.8f %.8f %.8f'); np.savetxt(h,uv,fmt='vt %.8f %.8f'); h.write('vt 0.003 0.997\n')
         for ids,ok in zip(f+1,front): h.write('f '+' '.join(f'{i}/{i if ok else len(v)+1}' for i in ids)+'\n')
     return out/'face.obj',colors,err
+
