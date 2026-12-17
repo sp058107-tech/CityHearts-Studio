@@ -123,10 +123,10 @@ def readobj(p):
    ids=[int(x.split('/')[0]) for x in s[1:]]; ids=[x-1 if x>0 else len(v)+x for x in ids]; f.extend([[ids[0],ids[i],ids[i+1]] for i in range(1,len(ids)-1)])
  return np.array(v),np.array(f,dtype=int),uv
 def load(p):
- global mesh,vertices,faces,yaw,pitch,zoom,colors,textured,cached_colors
+ global mesh,vertices,faces,yaw,pitch,zoom,colors,textured,cached_colors,preview_atlas
  try:
   v,f,uv=readobj(p); assert len(v) and len(f) and np.isfinite(v).all() and f.min()>=0 and f.max()<len(v)
-  colors=None; cached_colors=None; textured=None; mesh=p; vertices=(v-(v.max(0)+v.min(0))/2)/max(np.ptp(v,axis=0)); faces=f; yaw=pitch=0.; zoom=1.; status.set(f'頂點 {len(v)}｜三角面 {len(f)}｜UV {uv}'); draw(); say('已載入 '+str(p)); return True
+  colors=None; cached_colors=None; textured=None; preview_atlas=None; mesh=p; vertices=(v-(v.max(0)+v.min(0))/2)/max(np.ptp(v,axis=0)); faces=f; yaw=pitch=0.; zoom=1.; status.set(f'頂點 {len(v)}｜三角面 {len(f)}｜UV {uv}'); draw(); say('已載入 '+str(p)); return True
  except Exception as e: messagebox.showerror('模型錯誤',str(e)); return False
 pending=None; moving=False; cached_colors=None
 def schedule(*_):
@@ -138,14 +138,82 @@ def frame():
 def release(e):
  global moving,drag
  moving=False; drag=None; schedule()
+def render_face_preview(v,f,w,h,zoom,face_colors=None,atlas=None):
+ # Depth-tested, per-pixel UV interpolation and smooth vertex lighting.
+ # Keep the CPU canvas bounded; rendering never changes the source geometry.
+ w=max(2,int(w)); h=max(2,int(h))
+ scale=min(w,h)*.85*zoom
+ xy=v[:,:2]*[scale,-scale]+[w/2,h/2]
+ tri=v[f]
+ cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+ normals=np.zeros_like(v,dtype=float)
+ for k in range(3): np.add.at(normals,f[:,k],cross)
+ normals/=np.maximum(np.linalg.norm(normals,axis=1)[:,None],1e-9)
+ light=np.clip(np.abs(normals@np.array([.26,.35,.90])),0,1)
+ output=np.empty((h,w,3),np.uint8); output[:]=[32,39,51]
+ depth=np.full((h,w),-np.inf)
+ # atlas consists of original OBJ planar UVs, image pixels, and front mask.
+ for i,ids in enumerate(f):
+  q=xy[ids]; x0=max(0,int(np.floor(q[:,0].min()))); x1=min(w-1,int(np.ceil(q[:,0].max())))
+  y0=max(0,int(np.floor(q[:,1].min()))); y1=min(h-1,int(np.ceil(q[:,1].max())))
+  if x1<x0 or y1<y0: continue
+  a,b=q[1]-q[0],q[2]-q[0]; det=a[0]*b[1]-a[1]*b[0]
+  if abs(det)<1e-10: continue
+  yy,xx=np.ogrid[y0:y1+1,x0:x1+1]; xx=xx+.5-q[0,0]; yy=yy+.5-q[0,1]
+  u=(xx*b[1]-yy*b[0])/det; t=(a[0]*yy-a[1]*xx)/det; k=1-u-t
+  z=k*v[ids[0],2]+u*v[ids[1],2]+t*v[ids[2],2]
+  d=depth[y0:y1+1,x0:x1+1]; mask=(k>=-1e-7)&(u>=-1e-7)&(t>=-1e-7)&(z>d)
+  if not mask.any(): continue
+  l=(k*light[ids[0]]+u*light[ids[1]]+t*light[ids[2]])[mask]
+  if atlas is not None:
+   uv,im,front=atlas
+   if front[i]:
+    uvp=k[mask][:,None]*uv[ids[0]]+u[mask][:,None]*uv[ids[1]]+t[mask][:,None]*uv[ids[2]]
+    px=np.clip(uvp[:,0]*(im.shape[1]-1),0,im.shape[1]-1); py=np.clip((1-uvp[:,1])*(im.shape[0]-1),0,im.shape[0]-1)
+    ix=px.astype(int); iy=py.astype(int); dx=(px-ix)[:,None]; dy=(py-iy)[:,None]
+    jx=np.minimum(ix+1,im.shape[1]-1); jy=np.minimum(iy+1,im.shape[0]-1)
+    rgb=(im[iy,ix]*(1-dx)+im[iy,jx]*dx)*(1-dy)+(im[jy,ix]*(1-dx)+im[jy,jx]*dx)*dy
+   else: rgb=im[3,3].astype(float)
+   rgb=rgb*(.78+.22*l[:,None])
+  elif face_colors is not None: rgb=face_colors[i]*(.78+.22*l[:,None])
+  else: rgb=(75+145*l[:,None])*np.array([[1.,1.,1.035]])
+  output[y0:y1+1,x0:x1+1][mask]=np.clip(rgb,0,255).astype(np.uint8); d[mask]=z[mask]
+ return Image.fromarray(output)
+
+def load_preview_atlas(path,v,f):
+ try:
+  uv=[]; fronts=[]; indices=[]
+  for line in Path(path).read_text(encoding='utf-8').splitlines():
+   s=line.split()
+   if not s: continue
+   if s[0]=='vt': uv.append([float(x) for x in s[1:3]])
+   if s[0]=='f':
+    pairs=[tuple(int(x)-1 for x in t.split('/')[:2]) for t in s[1:]]
+    if len(pairs)!=3: return None
+    indices.append([x[0] for x in pairs]); fronts.append(all(a==b for a,b in pairs))
+  if len(uv)!=len(v)+1 or not np.array_equal(indices,f): return None
+  with Image.open(Path(path).parent/'skin.png') as im: pixels=np.array(im.convert('RGB'))
+  if min(pixels.shape[:2])<8: return None
+  return np.array(uv[:-1]),pixels,np.array(fronts)
+ except Exception: return None
+
+preview_atlas=None
 def draw(*_):
  if vertices is None:return
- w=max(canvas.winfo_width(),2); h=max(canvas.winfo_height(),2); c,s=np.cos(yaw),np.sin(yaw); a,b=np.cos(pitch),np.sin(pitch); v=vertices@np.array([[c,0,s],[0,1,0],[-s,0,c]])@np.array([[1,0,0],[0,a,-b],[0,b,a]]); scale=min(w,h)*.85*zoom; xy=v[:,:2]*[scale,-scale]+[w/2,h/2]; tri=v[faces]; n=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]); n/=np.maximum(np.linalg.norm(n,axis=1)[:,None],1e-9); light=np.clip(np.abs(n@np.array([.3,.4,.86])),0,1); im=Image.new('RGB',(w,h),'#202733'); d=ImageDraw.Draw(im)
- order=np.argsort(tri[:,:,2].mean(1))
- shades=(65+145*light).astype(np.uint8)
- cols=np.stack([shades,shades,np.minimum(shades.astype(int)+8,255)],axis=1) if colors is None else np.clip(colors*(.65+.35*light[:,None]),0,255).astype(np.uint8)
- polys=xy[faces[order]].astype(int).reshape(-1,6).tolist(); palette=cols[order].tolist()
- for poly,col in zip(polys,palette): d.polygon(poly,fill=tuple(col))
+ w=max(canvas.winfo_width(),2); h=max(canvas.winfo_height(),2); c,s=np.cos(yaw),np.sin(yaw); a,b=np.cos(pitch),np.sin(pitch)
+ v=vertices@np.array([[c,0,s],[0,1,0],[-s,0,c]])@np.array([[1,0,0],[0,a,-b],[0,b,a]])
+ if moving:
+  xy=v[:,:2]*[min(w,h)*.85*zoom,-min(w,h)*.85*zoom]+[w/2,h/2]; tri=v[faces]
+  n=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]); n/=np.maximum(np.linalg.norm(n,axis=1)[:,None],1e-9)
+  light=np.clip(np.abs(n@np.array([.26,.35,.9])),0,1)
+  im=Image.new('RGB',(w,h),'#202733'); d=ImageDraw.Draw(im)
+  shades=75+145*light
+  palette=np.clip(np.stack([shades]*3,axis=1) if colors is None else colors*(.78+.22*light[:,None]),0,255).astype(np.uint8)
+  for i in np.argsort(tri[:,:,2].mean(1)): d.polygon(xy[faces[i]].astype(int).reshape(-1).tolist(),fill=tuple(palette[i]))
+  canvas.image=ImageTk.PhotoImage(im); canvas.delete('all'); canvas.create_image(0,0,anchor='nw',image=canvas.image); return
+ ratio=min(1.,1000/max(w,h))
+ im=render_face_preview(v,faces,max(2,round(w*ratio)),max(2,round(h*ratio)),zoom,colors,preview_atlas if colors is not None else None)
+ if im.size!=(w,h): im=im.resize((w,h),Image.Resampling.BILINEAR)
  canvas.image=ImageTk.PhotoImage(im); canvas.delete('all'); canvas.create_image(0,0,anchor='nw',image=canvas.image)
 def down(e):
  global drag,moving; drag=(e.x,e.y); moving=True
@@ -159,7 +227,7 @@ auto_preview_pending=False
 # The mother preset is shared between the main window and character editor.
 mother_preset=tk.StringVar(value='女性母模')
 def preview_selected_mother(settings=None):
- cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','top_color','bottom_color','show_rig','material_preview') if k in appearance}
+ cfg={k:appearance[k] for k in ('height_cm','shoulder_cm','chest_cm','waist_cm','hip_cm','arm_ratio','leg_ratio','skin_color','iris_color','brow_color','top_color','bottom_color','garment_type','top_style','neckline','garment_pattern','show_rig','material_preview') if k in appearance}
  if settings: cfg.update(settings)
  style={'短髮':'short','長髮':'long','盤髮／髮髻':'updo','馬尾':'ponytail','編髮':'braided','光頭':'bald'}.get(hair_style.get(),appearance.get('hair_style'))
  if style: cfg['hair_style']=style
@@ -231,8 +299,8 @@ def poll():
    if token is online_cancel:
     online_references[:]=items; online_state['status']=phase; online_state['revision']+=1
   elif kind=='texture':
-   global colors,textured,cached_colors
-   busy=False; textured,colors,err=val; cached_colors=colors; status.set('柔邊臉部貼圖完成（實驗版）'); say(f'對齊誤差 {err:.1f} px；已輸出 {textured}'); draw()
+   global colors,textured,cached_colors,preview_atlas
+   busy=False; textured,colors,err=val; cached_colors=colors; preview_atlas=load_preview_atlas(textured,vertices,faces); status.set('柔邊臉部貼圖完成（實驗版）'); say(f'對齊誤差 {err:.1f} px；已輸出 {textured}'); draw()
    finish_auto_preview()
   elif kind=='texture_error':
    busy=False; status.set('貼圖失敗'); say(val); finish_auto_preview()
@@ -509,7 +577,7 @@ def preview_human_template(preset,settings):
    script.write_text(CH_HUMAN_RUNTIME,encoding='utf-8')
    managed_blender_preview(exe,script,[str(value),json.dumps(config)])
    status.set('CH-Human 母模：已送出預覽')
-   say('使用完整母模、官方骨架及獨立測試服裝。有效 MICA 人臉可進行正面局部融合，髮型為程序預覽；非完整照片重建。')
+   say('使用完整母模、官方骨架及獨立服裝（長袍／裙裝為示意）。有效 MICA 人臉可進行正面局部融合，髮型為程序預覽；非完整照片重建。')
   except Exception as e:
    status.set('CH-Human 預覽失敗'); messagebox.showerror('CH-Human 預覽失敗',str(e))
  threading.Thread(target=work,daemon=True).start(); root.after(150,poll_human)
@@ -655,18 +723,45 @@ for v in outfit.data.vertices:
 outfit.data.update()
 clothing=outfit.modifiers.new('CH Cloth thickness','SOLIDIFY'); clothing.thickness=.0015; clothing.offset=1
 eyeobjects=[]
+eye_geometry=[]
+# Rebuild the tiny low-resolution helper spheres with continuous iris rings.
+# The original helper bounds and nearest source skin weights remain authoritative.
+limbal=material('CH Iris outer ring',(.028,.019,.014),.3)
+iris_dark=material('CH Iris radial detail',tuple(c*.64 for c in color('iris_color',(.09,.046,.02))),.3)
+# A black recognition swatch does not mean the whole iris is a black hole.
+if max(iris.diffuse_color[:3])<.018:
+ iris.diffuse_color=(.048,.032,.018,1)
+ iris.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value=iris.diffuse_color
+ iris_dark.diffuse_color=(.030,.020,.011,1)
+ iris_dark.node_tree.nodes.get('Principled BSDF').inputs['Base Color'].default_value=iris_dark.diffuse_color
 for side in ('l','r'):
- ob,ei=make_mesh('CH Eye '+side.upper(),groups['helper-'+side+'-eye'],[white,iris,pupil])
- # The eye helper geometry has a forward-facing cap. Paint simple neutral iris
- # and pupil regions based on eye-sphere center, not a guessed second eyeball.
- points=[v.co for v in ob.data.vertices]; center=sum(points,Vector())/len(points)
- radius=max((p-center).length for p in points)
- for poly in ob.data.polygons:
-  q=poly.center-center
-  if q.y<0:
-   r=math.hypot(q.x,q.z)/max(radius,1e-6)
-   poly.material_index=2 if r<.19 else 1 if r<.46 else 0
- eyeobjects.append((ob,ei))
+ ei=sorted({v for f in groups['helper-'+side+'-eye'] for v,_ in f})
+ pts=np.array([world[i][:] for i in ei]); low=pts.min(0); high=pts.max(0)
+ center=Vector((low+high)/2); r=(high-low)/2
+ # The eyelid opening is a little below the geometric centre.
+ direction=Vector((0,-1,-.075)).normalized(); vertical=Vector((0,-.075,1)).normalized()
+ theta=sorted(set([0.001,.12,.17,.26,.34,.39,.43]+[.48+i*(math.pi-.481)/24 for i in range(25)]))
+ ev=[]; ef=[]; mi=[]; sectors=64
+ for th in theta:
+  for j in range(sectors):
+   a=j*2*math.pi/sectors
+   d=direction*math.cos(th)+(Vector((1,0,0))*math.cos(a)+vertical*math.sin(a))*math.sin(th)
+   ev.append(center+Vector((d.x*r[0],d.y*(r[1]+height*.00065),d.z*r[2])))
+ for row in range(len(theta)-1):
+  mid=(theta[row]+theta[row+1])/2
+  for j in range(sectors):
+   i=row*sectors+j; nxt=row*sectors+(j+1)%sectors
+   ef.append((i,i+sectors,nxt+sectors,nxt))
+   mi.append(2 if mid<.17 else (1 if j%5 else 4) if mid<.39 else 3 if mid<.43 else 0)
+ ef.append(tuple(reversed(range(sectors)))); mi.append(2)
+ ef.append(tuple(range((len(theta)-1)*sectors,len(theta)*sectors))); mi.append(0)
+ em=bpy.data.meshes.new('CH Detailed Eye '+side); em.from_pydata(ev,[],ef); em.update()
+ ob=bpy.data.objects.new('CH Eye '+side.upper(),em); bpy.context.collection.objects.link(ob)
+ for m in (white,iris,pupil,limbal,iris_dark): em.materials.append(m)
+ for poly,m in zip(em.polygons,mi): poly.use_smooth=True; poly.material_index=m
+ # use the nearest anatomically defined helper vertex for each new vertex
+ mapping=[ei[int(np.argmin(np.sum((pts-np.array(q[:]))**2,axis=1)))] for q in ev]
+ ob['ch_detailed_eye']=True; eyeobjects.append((ob,mapping)); eye_geometry.append((center,r))
 # The official joint definitions are mesh vertex references, so the skeleton
 # follows both presets, height, and the regional deformation automatically.
 joint={}
@@ -840,6 +935,35 @@ def bind(ob,source_ids):
  ob.parent=rig
 bind(body,ids); bind(outfit,clothids)
 for ob,ei in eyeobjects: bind(ob,ei)
+# Surface-following brow hairs: no floating solid bars, no photo-painted eye.
+def make_brows():
+ brow=material('CH Eyebrow',color('brow_color',color('hair_color',(.047,.028,.018))),.63)
+ bvh=BVHTree.FromPolygons([v.co.copy() for v in body.data.vertices],[tuple(p.vertices) for p in body.data.polygons])
+ verts=[]; polys=[]
+ for center,r in eye_geometry:
+  sign=1 if center.x>0 else -1
+  for i in range(110):
+   t=i/109; x=center.x+sign*(t-.5)*height*.019
+   z=center.z+height*(.008+.0035*math.sin(math.pi*t)-.002*t)
+   # short tapered individual hairs, arched along the brow ridge
+   length=height*(.0012+.0018*math.sin(math.pi*t)**.65)
+   dx=sign*length*(.25+.52*t)
+   dz=length*(.86-.35*t)
+   start=Vector((x,center.y-height*.16,z))
+   q,n,_,_=bvh.ray_cast(start,Vector((0,1,0)))
+   q2,n2,_,_=bvh.ray_cast(start+Vector((dx,0,dz)),Vector((0,1,0)))
+   if q is None or q2 is None: continue
+   q.y-=height*.00040; q2.y-=height*.00040
+   width=height*.00026; j=len(verts)
+   verts.extend([q+Vector((-width,0,0)),q+Vector((width,0,0)),q2])
+   polys.append((j,j+1,j+2))
+ if not polys:return None
+ me=bpy.data.meshes.new('CH Brow hair'); me.from_pydata(verts,[],polys); me.update()
+ ob=bpy.data.objects.new('CH Eyebrows',me); bpy.context.collection.objects.link(ob); me.materials.append(brow)
+ vg=ob.vertex_groups.new(name='head'); vg.add(list(range(len(verts))),1,'REPLACE')
+ mod=ob.modifiers.new('CH head follow','ARMATURE'); mod.object=rig; ob.parent=rig
+ return ob
+brow_object=make_brows() if params.get('face_obj') or params.get('hair_style') or params.get('brow_color') else None
 # A separate original, procedural scalp-bound hair preview. This is a style
 # approximation, not automatic reconstruction of individual photo strands.
 def template_hair():
@@ -858,14 +982,14 @@ def template_hair():
  # than the temples and nape; a smooth directional part breaks symmetry.
  def scalp(a,t):
   front=math.cos(a)
-  edge=1.14+.55*(1-front)/2 + .30*max(0,-front)+.055*math.cos(a*3)+.035*math.sin(a*2)
+  edge=1.32+.52*(1-front)/2 + .29*max(0,-front)+.07*math.cos(a*3)+.040*math.sin(a*2)+.009*math.sin(a*19)
   theta=.025+(edge-.025)*t
   direction=Vector((math.sin(theta)*math.sin(a),-math.sin(theta)*math.cos(a),math.cos(theta)))
   start=centre+direction*height*.20
   hit,_,_,_=original_bvh.ray_cast(start,-direction)
   if hit is None or (hit-centre).length>height*.13:
    hit=centre+Vector((direction.x*height*.045,direction.y*height*.058,direction.z*height*.059))
-  ridge=height*(.0025+.0014*math.sin(a*27+t*2)**2)
+  ridge=height*(.0024+.0018*math.sin(a*34+t*4)**2)*(.30+.70*min(1,(1-t)*12))
   return hit+direction*ridge
  for i in range(rows):
   t=i/(rows-1)
@@ -911,6 +1035,62 @@ def template_hair():
 try: hair_object=template_hair()
 except Exception as exc: hair_object=None; print('CH HAIR:',str(exc))
 
+# A separate long-skirt shell for recognized dress/robe, with clearance
+# calculated from both legs of the chosen mother; this is a generic preset.
+def make_robe():
+ kind=params.get('garment_type')
+ if kind not in ('robe','dress'): return None
+ verts=[]; faces=[]; rings=32; n=96
+ # Include source legs and the helper clothing; the shell is conservative
+ # and does not infer invisible outfit details from a portrait.
+ src=np.array([v.co[:] for v in outfit.data.vertices])
+ profiles=[]
+ for i in range(rings):
+  t=i/(rings-1); z=height*(.605-.56*t)
+  near=src[(abs(src[:,2]-z)<height*.025)&(abs(src[:,0])<height*.145)]
+  if len(near)==0: near=src[(abs(src[:,2]-z)<height*.06)&(abs(src[:,0])<height*.145)]
+  rx=max(abs(near[:,0]))+height*.012
+  y0,y1=near[:,1].min(),near[:,1].max(); cy=(y0+y1)/2
+  ry=(y1-y0)/2+height*.017
+  # account for diagonal points, not just independent axis bounds
+  safety=max(1.,float(np.max(np.sqrt((near[:,0]/rx)**2+((near[:,1]-cy)/ry)**2))))+.025
+  profiles.append([rx*safety,cy,ry*safety])
+ profiles=np.array(profiles); start=profiles[0].copy()
+ # A gently flaring hem and smooth cloth folds; suppress horizontal ring steps.
+ for i in range(rings):
+  t=i/(rings-1)
+  profiles[i,0]=max(profiles[i,0],start[0]+height*.075*t)
+  profiles[i,2]=max(profiles[i,2],start[2]+height*.047*t)
+ for _ in range(5):
+  prev=profiles.copy()
+  profiles[1:-1,0]=np.maximum(prev[1:-1,0],(prev[:-2,0]+prev[2:,0])*.5)
+  profiles[1:-1,2]=np.maximum(prev[1:-1,2],(prev[:-2,2]+prev[2:,2])*.5)
+  profiles[1:-1,1]=(prev[:-2,1]+2*prev[1:-1,1]+prev[2:,1])*.25
+ mats=[]
+ for i in range(rings):
+  t=i/(rings-1); z=height*(.605-.56*t); rx,cy,ry=profiles[i]
+  for j in range(n):
+   a=j*2*math.pi/n
+   fold=1+.022*math.cos(a*12)*(.2+.8*t)
+   verts.append(Vector((rx*math.cos(a)*fold,cy+ry*math.sin(a)*fold,z)))
+ for i in range(rings-1):
+  for j in range(n):
+   a=i*n+j; b=i*n+(j+1)%n; faces.append((a,a+n,b+n,b)); mats.append(1 if i<2 or i==rings-2 else 0)
+ me=bpy.data.meshes.new('CH Long Garment'); me.from_pydata(verts,[],faces); me.update()
+ ob=bpy.data.objects.new('CH '+('Robe' if kind=='robe' else 'Dress')+' Preset',me); bpy.context.collection.objects.link(ob); me.materials.append(top)
+ trim=material('CH Garment trim',tuple(max(.012,c*.42) for c in top.diffuse_color[:3]),.76); me.materials.append(trim)
+ for f,m in zip(me.polygons,mats):f.use_smooth=True; f.material_index=m
+ for name in ('pelvis.L','pelvis.R'):
+  vg=ob.vertex_groups.new(name=name); vg.add(list(range(len(verts))),.5,'REPLACE')
+ # A skirt shell follows hips, not individual legs. No claim of cloth dynamics.
+ mod=ob.modifiers.new('CH pelvis follow','ARMATURE'); mod.object=rig; ob.parent=rig
+ solid=ob.modifiers.new('CH cloth thickness','SOLIDIFY'); solid.thickness=.002
+ ob['ch_garment_preset']=kind; ob['ch_independent_clothing']=True
+ return ob
+robe_object=make_robe()
+if robe_object and params.get('motion') in ('walk','sway'):
+ # The initial robe preset is not validated for walking.
+ params['motion']='none'
 # Simple test gestures use the validated source weights. They are not motion
 # capture, and no forward locomotion or foot-contact promise is made here.
 scene=bpy.context.scene; scene.render.fps=24; scene.frame_start=1; scene.frame_end=48
@@ -935,7 +1115,7 @@ if mode in ('sway','walk'):
  scene.frame_set(1)
 scene.unit_settings.system='METRIC'
 scene['ch_human_mode']=face_fit_status
-scene['ch_human_result']=('MICA 正面局部網格融合成功' if body.get('ch_face_fit_vertices') else '使用原始母模；未融合人臉（'+face_fit_status+'）')+('；照片貼圖已套用' if body.get('ch_face_texture') else '；無照片貼圖')+('；髮型：'+hair_object.get('ch_hair_style','') if hair_object else '；無髮型')
+scene['ch_human_result']=('服裝：長袍／裙裝示意（未重建刺繡或布料運動）；' if robe_object else '')+('MICA 正面局部網格融合成功' if body.get('ch_face_fit_vertices') else '使用原始母模；未融合人臉（'+face_fit_status+'）')+('；照片貼圖已套用' if body.get('ch_face_texture') else '；無照片貼圖')+('；髮型：'+hair_object.get('ch_hair_style','') if hair_object else '；無髮型')
 scene['ch_human_profile']=gender
 scene['ch_human_qa']='single continuous 13380-vertex, 13378-quad watertight body'
 bpy.ops.object.select_all(action='DESELECT')
@@ -2371,9 +2551,10 @@ def observe_photo(endpoint,model,url,progress=lambda *_:None,opener=None):
 
 def photo_preview_parameters(report):
  # Only the elements this preview can actually apply. Do not treat descriptive
- # labels as numerical morphs; e.g. long robe has no implemented model.
+ # labels as numerical morphs; robe/dress use generic stationary presets.
  new={k:report[k] for k in PHOTO_COLORS if k in report}
  if report.get('hair_style') in PHOTO_ENUMS['hair_style']: new['hair_style']=report['hair_style']
+ if report.get('garment_type') in ('robe','dress'): new['garment_type']=report['garment_type']
  if report.get('top_style') in PHOTO_ENUMS['top_style'] and report.get('garment_type') not in ('robe','dress'):
   new['top_style']=report['top_style']
  if report.get('bottom_style') in PHOTO_ENUMS['bottom_style']: new['bottom_style']=report['bottom_style']
@@ -2610,7 +2791,7 @@ def analyze_photo(automatic=False,generate=False):
     if messagebox.askyesno('確認候選外觀','是否將報告中標為待確認的候選值也套用？請先確認照片中的顏色與髮型。',parent=win):
      data={**data['_review'],**data}
    new=photo_preview_parameters(data)
-   for k in (*PHOTO_COLORS,'hair_style','top_style','bottom_style','eye_size'): appearance.pop(k,None)
+   for k in (*PHOTO_COLORS,'hair_style','top_style','bottom_style','garment_type','eye_size'): appearance.pop(k,None)
    appearance.update(new); workspace.sync_person()
    hair_style.set({'short':'短髮','long':'長髮','updo':'盤髮／髮髻','ponytail':'馬尾','braided':'編髮','bald':'光頭'}.get(new.get('hair_style'),'依照片自動'))
    if not new:
